@@ -20,7 +20,7 @@ pub async fn preview(
     network_concurrency: usize,
     cancelled: &AtomicBool,
 ) -> Result<Value> {
-    let settings = crate::settings::read(root)?;
+    let settings = crate::settings::network(root)?;
     let mut matches = Vec::new();
     let mut errors = Vec::new();
     let progress = crate::progress::Scope::new("batch_match", Some(paths.len()));
@@ -38,9 +38,24 @@ pub async fn preview(
                         return Ok(None);
                     }
                     let _item = progress.item(path);
-                    preview_one(path, providers, settings, cancelled)
-                        .await
-                        .map(Some)
+                    let version = files::preview_version(Path::new(path))?;
+                    let (mut matched, errors) =
+                        preview_one(path, providers, settings, cancelled).await?;
+                    if version != files::preview_version(Path::new(path))? {
+                        return Err(Error::new(
+                            "stale_preview",
+                            "匹配期间文件已变化，请重新匹配",
+                        ));
+                    }
+                    matched["source_version"] = json!(version);
+                    matched["status"] = json!(if !matched["candidate"].is_null() {
+                        "matched"
+                    } else if errors.is_empty() {
+                        "no_candidate"
+                    } else {
+                        "failed"
+                    });
+                    Ok(Some((matched, errors)))
                 })
                 .await;
                 (index, path, result)
@@ -61,7 +76,17 @@ pub async fn preview(
             Err(error) => errors.push(json!({"path":path,"message":error.message})),
         }
     }
-    Ok(json!({"matches":matches,"errors":errors,"cancelled":cancelled.load(Ordering::Relaxed)}))
+    let found = matches
+        .iter()
+        .filter(|row| !row["candidate"].is_null())
+        .count();
+    let unmatched = matches
+        .iter()
+        .filter(|row| row["status"] == "no_candidate")
+        .count();
+    Ok(
+        json!({"matches":matches,"errors":errors,"matched":found,"no_candidate":unmatched,"cancelled":cancelled.load(Ordering::Relaxed)}),
+    )
 }
 
 async fn preview_one(
@@ -123,7 +148,7 @@ async fn preview_one(
                 Ok(candidate) => {
                     return Ok((
                         json!({"path":path,"query":query,"candidate":candidate,"score":1.0,
-                            "reference":reference,
+                            "reference":reference,"auto_select":compatible(&title,&album,audio.duration_ms,&candidate),
                             "alternatives":[{"score":1.0,"candidate":candidate}]}),
                         errors,
                     ));
@@ -169,6 +194,11 @@ async fn preview_one(
             } else {
                 base + similarity(&album, &candidate.album) * 0.05
             };
+            let score = if compatible(&title, &album, audio.duration_ms, &candidate) {
+                score
+            } else {
+                score.min(0.85)
+            };
             (score, candidate)
         })
         .collect::<Vec<_>>();
@@ -177,8 +207,12 @@ async fn preview_one(
         .first()
         .map(|(score, candidate)| (*score, Some(candidate.clone())))
         .unwrap_or((0.0, None));
+    let close = candidates
+        .get(1)
+        .is_some_and(|(second, _)| score - second < 0.04);
+    let auto_select = score >= 0.90 && !close;
     Ok((
-        json!({"path":path,"query":query,"candidate":candidate,"score":score,
+        json!({"path":path,"query":query,"candidate":candidate,"score":score,"auto_select":auto_select,"ambiguous":close,
             "alternatives":candidates.iter().take(5).map(|(score,candidate)|json!({"score":score,"candidate":candidate})).collect::<Vec<_>>() }),
         errors,
     ))
@@ -221,7 +255,10 @@ where
 
 #[derive(Deserialize)]
 pub struct Match {
+    pub retry: Option<crate::exports::Retry>,
     pub path: String,
+    pub source_version: Option<String>,
+    pub reviewed: Option<crate::online_application::Reviewed>,
     pub candidate: SearchResult,
     #[serde(default)]
     pub reviewed_lyrics: Option<String>,
@@ -234,6 +271,15 @@ pub async fn apply(
     cancelled: &AtomicBool,
 ) -> Result<Value> {
     options.validate()?;
+    let mut unique = std::collections::HashSet::new();
+    for item in &matches {
+        if !unique.insert(crate::store::path_key(&item.path)) {
+            return Err(Error::new(
+                "duplicate",
+                "同一歌曲不能同时提交多个匹配结果，请保留一条",
+            ));
+        }
+    }
     music_tag_providers::with_network_concurrency(
         options.network_concurrency,
         apply_inner(root, matches, &options, cancelled),
@@ -249,6 +295,7 @@ async fn apply_inner(
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
     let mut uncertain = Vec::new();
+    let mut interrupted = Vec::new();
     let operation_id = files::begin_batch_operation(root, "save")?;
     let progress = crate::progress::Scope::new("batch_apply", Some(matches.len()));
     for matched in matches {
@@ -257,42 +304,59 @@ async fn apply_inner(
         }
         let _item = progress.item(&matched.path);
         let mut file_policy = policy.clone();
-        if matched.reviewed_lyrics.is_some() {
-            if let Some(lyrics) = file_policy
+        if matched.reviewed_lyrics.is_some()
+            && let Some(lyrics) = file_policy
                 .field_options
                 .get_mut("LYRICS")
                 .filter(|field| field.enabled)
-            {
-                lyrics.overwrite = true;
-            }
+        {
+            lyrics.overwrite = true;
         }
         let mut warnings = Vec::<String>::new();
         let result = async {
-            let original = files::read(Path::new(&matched.path))?;
-            let settings = crate::settings::read(root)?;
-            let use_filename = settings["search_use_filename"].as_bool().unwrap_or(false)
-                || original
-                    .tags
-                    .get("TITLE")
-                    .is_none_or(|values| values.iter().all(|value| value.trim().is_empty()));
-            let local_title = use_filename.then(|| {
-                Path::new(&matched.path)
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            });
-            let merged = crate::online_application::prepare_reviewed(
-                root,
-                &original.tags,
-                !original.pictures.is_empty(),
-                matched.candidate,
-                &file_policy,
-                local_title.as_deref(),
-                matched.reviewed_lyrics.as_deref(),
-                cancelled,
-            )
-            .await?;
+            if let Some(retry) = matched.retry {
+                if retry.path != matched.path {
+                    return Err(Error::new("argument", "旁挂重试与原歌曲不匹配"));
+                }
+                return retry.apply(root, cancelled);
+            }
+            let path = Path::new(&matched.path);
+            let version = files::preview_version(path)?;
+            let frozen = matched.reviewed.is_some();
+            if matched
+                .source_version
+                .as_deref()
+                .is_some_and(|v| v != version)
+                || (frozen && matched.source_version.is_none())
+            {
+                return Err(Error::new(
+                    "stale_preview",
+                    "匹配的原文件已变化，请重新匹配",
+                ));
+            }
+            let merged = if let Some(review) = matched.reviewed {
+                review.checked(
+                    root,
+                    &matched.path,
+                    &version,
+                    &matched.candidate,
+                    policy,
+                    matched.reviewed_lyrics.as_deref(),
+                )?
+            } else {
+                let original = files::read(path)?;
+                let stem = path.file_stem().and_then(|v| v.to_str());
+                crate::online_application::prepare_reviewed(
+                    root,
+                    &original,
+                    matched.candidate,
+                    &file_policy,
+                    stem,
+                    matched.reviewed_lyrics.as_deref(),
+                    cancelled,
+                )
+                .await?
+            };
             if merged.cancelled {
                 return Err(Error::new("cancelled", "任务已取消"));
             }
@@ -307,6 +371,12 @@ async fn apply_inner(
                 paths: vec![matched.path.clone()],
                 updates,
                 pictures,
+                intent: crate::files::SaveIntent {
+                    prepared: frozen,
+                    output_versions: merged.output_versions,
+                    picture_mode: crate::files::PictureMode::ReplaceFront,
+                    ..Default::default()
+                },
                 clear: false,
                 id3v2_version: None,
                 keep_modified_time: None,
@@ -314,7 +384,7 @@ async fn apply_inner(
             if cancelled.load(Ordering::Relaxed) {
                 return Err(Error::new("cancelled", "任务已取消"));
             }
-            files::save_with_field_policy_in_operation(
+            files::save_with_field_policy_in_versioned_operation(
                 root,
                 options,
                 cancelled,
@@ -322,6 +392,7 @@ async fn apply_inner(
                 file_policy.fill_empty_cover(),
                 Some(&merged.exports),
                 &operation_id,
+                &version,
             )
         }
         .await;
@@ -337,15 +408,62 @@ async fn apply_inner(
                 }
                 succeeded.extend(completed);
                 failed.extend(result["failed"].as_array().cloned().unwrap_or_default());
+                interrupted.extend(
+                    result["interrupted"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 uncertain.extend(result["uncertain"].as_array().cloned().unwrap_or_default());
             }
-            Err(error) if error.code == "cancelled" => break,
-            Err(error) => failed.push(json!({"path":matched.path,"message":error.message})),
+            Err(error) if error.code == "cancelled" => {
+                interrupted
+                    .push(json!({"path":matched.path,"code":"cancelled","phase":"preparing"}));
+                break;
+            }
+            Err(error) => {
+                failed.push(json!({"path":matched.path,"code":error.code,"message":error.message}))
+            }
         }
     }
     Ok(
-        json!({"operation_id":operation_id,"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"cancelled":cancelled.load(Ordering::Relaxed)}),
+        json!({"operation_id":operation_id,"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"interrupted":interrupted,"cancelled":cancelled.load(Ordering::Relaxed)}),
     )
+}
+
+fn compatible(title: &str, album: &str, duration_ms: u64, candidate: &SearchResult) -> bool {
+    if !album.trim().is_empty()
+        && !candidate.album.trim().is_empty()
+        && normalized(album) != normalized(&candidate.album)
+    {
+        return false;
+    }
+    if duration_ms > 0
+        && candidate
+            .duration_ms
+            .is_some_and(|n| n > 0 && n.abs_diff(duration_ms) > 5000_u64.max(duration_ms / 30))
+    {
+        return false;
+    }
+    let title = title.to_lowercase();
+    let other = candidate.title.to_lowercase();
+    ![
+        "live",
+        "现场",
+        "remix",
+        "混音",
+        "伴奏",
+        "instrumental",
+        "acoustic",
+        "remaster",
+        "翻唱",
+        "demo",
+        "radio edit",
+        "karaoke",
+        "纯音乐",
+    ]
+    .iter()
+    .any(|marker| title.contains(marker) != other.contains(marker))
 }
 
 fn normalized(value: &str) -> Vec<char> {

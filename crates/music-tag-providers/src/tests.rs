@@ -248,6 +248,83 @@ async fn mock_response(status: &str, headers: &str, body: &str) -> Response {
 }
 
 #[tokio::test]
+async fn concurrent_metadata_queries_share_the_actual_http_response() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/same-album", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&requests);
+    let service = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buffer = [0u8; 1024];
+            let len = socket.read(&mut buffer).await.unwrap();
+            assert!(String::from_utf8_lossy(&buffer[..len]).contains("GET /same-album?limit=1"));
+            count.fetch_add(1, Ordering::SeqCst);
+            let payload = r#"{"title":"fixture"}"#;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(payload.as_bytes()).await.unwrap();
+        }
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let mut operations = tokio::task::JoinSet::new();
+    for _ in 0..32 {
+        let url = url.clone();
+        let client = client.clone();
+        operations.spawn(async move { musicbrainz_json(&client, &url, &[("limit", "1")]).await });
+    }
+    while let Some(reply) = operations.join_next().await {
+        assert_eq!(reply.unwrap().unwrap()["title"], "fixture");
+    }
+    assert_eq!(
+        musicbrainz_json(&client, &url, &[("limit", "1")])
+            .await
+            .unwrap()["title"],
+        "fixture"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    service.abort();
+    assert!(service.await.unwrap_err().is_cancelled());
+}
+
+#[test]
+fn json_budget_counts_nested_allocations_and_source_order_is_stable() {
+    let row = json!({"data":[{"a":"A".repeat(100_000)},{"b":"B".repeat(200_000)}]});
+    assert!(json_weight(&row) > 300_000);
+    let mut response = SearchResponse::default();
+    for (provider, id) in [
+        ("netease", "1"),
+        ("itunes", "2"),
+        ("qq", "3"),
+        ("itunes", "4"),
+    ] {
+        response.results.push(SearchResult {
+            provider: provider.into(),
+            id: id.into(),
+            ..Default::default()
+        });
+    }
+    order_response(
+        &mut response,
+        &["itunes".into(), "qq".into(), "netease".into()],
+    );
+    assert_eq!(
+        response
+            .results
+            .iter()
+            .map(|v| v.id.as_str())
+            .collect::<Vec<_>>(),
+        ["2", "4", "3", "1"]
+    );
+}
+
+#[tokio::test]
 async fn local_mock_checks_json_http_errors_and_both_body_limits() {
     let body = r#"{"results":[],"resultCount":0}"#;
     let response = mock_response(

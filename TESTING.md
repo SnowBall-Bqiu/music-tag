@@ -1,5 +1,30 @@
 # 回归验证
 
+## 2026-12-27 当前验收入口
+
+[逐项修复和验收记录](docs/riffden-fixes-2026-12-27.md)覆盖本轮问题和原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。下方 11 月及更早记录保留当时的版本和测试结果。
+
+在独立的干净检出目录预取依赖，然后离线构建和验证。Python 脚本需要 Python 3.10 或更高版本。原生往返用例使用原生依赖源码里的夹具和仓库的合成 TAK。联网检查另行执行。
+
+```powershell
+cargo fetch --locked
+dotnet restore apps/MusicTag.WinUI/MusicTag.WinUI.csproj -r win-x64 -p:Platform=x64 --locked-mode
+dotnet restore tests/MusicTag.ImportRegression/MusicTag.ImportRegression.csproj --locked-mode
+./scripts/build-native.ps1
+python scripts/check-localization.py
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+./scripts/test.ps1 -Offline
+./scripts/build.ps1 -SkipNative -Offline -PackageDirectory .build/package-win
+Expand-Archive .build/package-win.zip -DestinationPath '.build/解压 测试'
+$cli = '.build/解压 测试/music-tag-cli.exe'
+python scripts/update-capabilities.py $cli --check
+python scripts/test-portable.py $cli crates/music-tag-taglib/tests/fixtures/synthetic.tak .build/deps/taglib-2.3.2/tests/data/lame_cbr.mp3
+./scripts/test-cli-desktop.ps1 -PackageDirectory '.build/解压 测试'
+./scripts/build-linux.ps1
+```
+
+每次发布都选择新的空目录。桌面脚本只使用临时副本，需可用的 Windows 交互式会话。跨平台验证在同一套输入上检查实际发行包。工作区已有锁定版本的依赖缓存时，可以在预还原阶段复用该缓存。`-Offline` 测试仍需允许回环 HTTP，以便本地模拟来源、并发和取消。
+
 ## 2026-11-08 品牌更新
 
 项目展示名称更新为 **Riffden**，使用新生成的 R 字母／标签图形。主界面、标题栏、复核窗口、托盘及 EXE 产品元数据已接入，原有内部程序集、数据文件和旧版导入来源名称继续兼容。
@@ -85,7 +110,7 @@ WinUI 自包含 Release 发布成功，输出在 `.build/publish-confirmed-fixes
 
 - 用户用物理 Esc 停止界面自动操作，并明确选择自行人工测试 UI。已观察到配置弹窗完整宽度和复核播放器封面、标签、歌词及播放状态；尚未完成自动端到端按钮/右键、seek、滚动、替换/撤销及关闭确认交互，不列为自动测试通过。
 - `live_search_details_and_artwork` 保持忽略；没有验证 MusicBrainz 等外部服务当前的可用性、503 或网络超时。
-- 没有对用户原音乐库写入、真实跨卷移动或执行回收站删除。TAK 仍不支持。
+- 没有对用户原音乐库写入、真实跨卷移动或执行回收站删除。当时的版本尚未支持 TAK，当前支持情况见[能力表](docs/capabilities.md)。
 
 ## 人工界面检查入口
 

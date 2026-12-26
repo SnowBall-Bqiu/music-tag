@@ -1,5 +1,7 @@
 #include "music_tag_native.h"
 #include "takfile.h"
+#include "mpeg_edits.h"
+#include "asf_edits.h"
 
 #include <fileref.h>
 #include <tfile.h>
@@ -220,6 +222,7 @@ std::vector<std::string> tag_formats(TagLib::File *file) {
   }
   else if(const auto *tak = dynamic_cast<const riffden::TakFile *>(file)) {
     has(tak->hasApeTag(), "APEv2");
+    has(tak->hasLegacyTag(), "ID3v1");
   }
   else if(const auto *mp4 = dynamic_cast<const TagLib::MP4::File *>(file)) {
     has(mp4->hasMP4Tag(), "MP4");
@@ -236,6 +239,8 @@ std::vector<std::string> tag_formats(TagLib::File *file) {
 struct mt_file {
   TagLib::FileRef ref;
   TagLib::PropertyMap properties;
+  TagLib::StringList changed;
+  riffden::LayerPolicy layers = riffden::LayerPolicy::SyncExisting;
   std::vector<Property> exported;
   std::vector<Picture> pictures;
   mt_audio_info info{};
@@ -266,6 +271,8 @@ struct mt_file {
       if(!wave && !aiff) throw std::runtime_error("Invalid RIFF/WAV/AIFF audio container header");
     }
     properties = ref.properties();
+    if(auto *asf = dynamic_cast<TagLib::ASF::File *>(ref.file()))
+      riffden::readAsfExtensions(*asf->tag(), properties);
     tag_families = tag_formats(ref.file());
     has_video = video_tracks(ref.file());
     for(auto it = properties.begin(); it != properties.end(); ++it) {
@@ -281,8 +288,7 @@ struct mt_file {
       picture.type = static_cast<uint32_t>(TagLib::ID3v2::AttachedPictureFrame::typeFromString(
         value.value("pictureType").toString()));
       const auto bytes = value.value("data").toByteVector();
-      if(picture.mime.empty() && dynamic_cast<riffden::TakFile *>(ref.file()))
-        picture.mime = image_type(bytes);
+      if(const auto *actual = image_type(bytes); *actual) picture.mime = actual;
       if(!bytes.isEmpty()) {
         const auto *begin = reinterpret_cast<const uint8_t *>(bytes.data());
         picture.data.assign(begin, begin + bytes.size());
@@ -314,6 +320,7 @@ void save(mt_file &file, uint32_t version) {
   if(version != 3 && version != 4) throw std::invalid_argument("ID3v2 version must be 3 or 4");
   if(file.ref.file()->readOnly()) throw std::runtime_error("Audio file is read-only or cannot be opened for writing");
   if(file.clear_requested) {
+    if(auto *tak = dynamic_cast<riffden::TakFile *>(file.ref.file())) tak->clearLegacyTag();
     file.ref.removeUnsupportedProperties(file.ref.properties().unsupportedData());
     for(const auto &key : file.ref.complexPropertyKeys()) {
       if(!file.ref.setComplexProperties(key, {}))
@@ -334,8 +341,10 @@ void save(mt_file &file, uint32_t version) {
     if(auto *dff = dynamic_cast<TagLib::DSDIFF::File *>(file.ref.file()))
       dff->strip(TagLib::DSDIFF::File::DIIN);
   }
-  if(file.properties_dirty) {
-    const auto unsupported = file.ref.setProperties(file.properties);
+  if(file.properties_dirty && !dynamic_cast<TagLib::MPEG::File *>(file.ref.file())) {
+    auto *asf = dynamic_cast<TagLib::ASF::File *>(file.ref.file());
+    const auto unsupported = asf ? riffden::writeAsfProperties(*asf->tag(), file.properties)
+                                 : file.ref.setProperties(file.properties);
     if(!unsupported.isEmpty())
       throw std::runtime_error("TagLib rejected metadata values: " + utf8(unsupported.toString()));
   }
@@ -358,10 +367,13 @@ void save(mt_file &file, uint32_t version) {
     if(!file.ref.setComplexProperties("PICTURE", pictures))
       throw std::runtime_error("This audio format does not support embedded cover art through TagLib");
   }
+  if(auto *asf = dynamic_cast<TagLib::ASF::File *>(file.ref.file())) riffden::prepareAsfOrder(*asf);
   const auto id3_version = version == 3 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4;
   bool result;
-  if(auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file.ref.file()))
-    result = mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone, id3_version, TagLib::File::DoNotDuplicate);
+  if(auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file.ref.file())) {
+    riffden::saveMpeg(*mpeg, file.properties, file.changed, file.clear_requested, id3_version, file.layers);
+    return;
+  }
   else if(auto *wav = dynamic_cast<TagLib::RIFF::WAV::File *>(file.ref.file()))
     result = wav->save(TagLib::RIFF::WAV::File::AllTags, TagLib::File::StripNone, id3_version);
   else if(auto *aiff = dynamic_cast<TagLib::RIFF::AIFF::File *>(file.ref.file()))
@@ -456,6 +468,7 @@ int mt_set_property(mt_file *file, const char *key, const char *const *values, s
     if(count && !values) throw std::invalid_argument("Null metadata value array");
     TagLib::StringList list;
     for(size_t i = 0; i < count; ++i) list.append(text(values[i]));
+    if(!f.changed.contains(name)) f.changed.append(name);
     if(count == 0) f.properties.erase(name);
     else if(!f.properties.replace(name, list)) throw std::invalid_argument("Invalid TagLib property name");
     f.properties_dirty = true;
@@ -475,6 +488,12 @@ int mt_add_picture(mt_file *file, const char *mime, uint32_t picture_type,
     picture.data.assign(data, data + size);
     f.pictures.push_back(std::move(picture));
     f.pictures_dirty = true;
+  });
+}
+int mt_set_layer_policy(mt_file *file, uint32_t mode) {
+  return guarded([&] {
+    if(mode > 2) throw std::invalid_argument("Invalid MP3 layer mode");
+    checked(file).layers = static_cast<riffden::LayerPolicy>(mode);
   });
 }
 int mt_save(mt_file *file, uint32_t id3v2_version) {

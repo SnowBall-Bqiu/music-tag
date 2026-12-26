@@ -24,4 +24,5 @@ EXPORTS
     mt_set_property
     mt_clear_pictures
     mt_add_picture
+    mt_set_layer_policy
     mt_save

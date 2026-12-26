@@ -72,6 +72,9 @@ MT_API int mt_add_picture(mt_file *file, const char *mime, uint32_t picture_type
 /* id3v2_version must be 3 or 4. Save modifies the path opened by mt_open.
  * The application should copy to a sibling temporary file and replace the
  * original after verifying the result when transactional saving is required. */
+/* MPEG field edits: 0 sync representable existing values, 1 primary only,
+ * 2 remove old layers. Full clear always removes all recognized layers. */
+MT_API int mt_set_layer_policy(mt_file *file, uint32_t mode);
 MT_API int mt_save(mt_file *file, uint32_t id3v2_version);
 
 #ifdef __cplusplus

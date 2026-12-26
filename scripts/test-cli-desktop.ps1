@@ -1,10 +1,17 @@
 # Optional Windows desktop test. Run after publishing the Windows x64 portable build.
 [CmdletBinding()]
-param([string]$PackageDirectory = (Join-Path $PSScriptRoot '..\dist\MusicTag'), [switch]$Explorer)
+param([string]$PackageDirectory, [switch]$Explorer, [switch]$Extended)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'This check requires a Windows desktop session.' }
+if (!$PackageDirectory) {
+    $last = Get-ChildItem -Directory -LiteralPath (Join-Path $PSScriptRoot '..\dist\releases') |
+        Where-Object { (Test-Path -LiteralPath "$($_.FullName).zip.sha256") -and (Test-Path -LiteralPath (Join-Path $_.FullName 'MusicTag.WinUI.exe')) } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if (!$last) { throw 'Build the Windows package first or use -PackageDirectory.' }
+    $PackageDirectory = $last.FullName
+}
 $package = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
 $build = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\.build'))
 $null = [IO.Directory]::CreateDirectory($build)
@@ -75,6 +82,8 @@ function Invoke-RiffdenCheck {
         [string[]]$Arguments,
         [int]$ExpectedExit = 0,
         [switch]$AllowBusy,
+        [switch]$FullResponse,
+        [int]$TimeoutSeconds = 30,
         [ValidateSet('desktop', 'headless')][string]$ExpectedMode = 'desktop'
     )
     $start = [Diagnostics.ProcessStartInfo]::new($cli)
@@ -89,12 +98,13 @@ function Invoke-RiffdenCheck {
     $client = [Diagnostics.Process]::Start($start)
     try {
         $stdout = $client.StandardOutput.ReadToEndAsync()
-        if (-not $client.WaitForExit(30000)) {
+        if (-not $client.WaitForExit($TimeoutSeconds * 1000)) {
             $client.Kill()
             throw "CLI timeout for $Arguments"
         }
         $body = $stdout.GetAwaiter().GetResult()
         $response = ConvertFrom-Json -InputObject $body
+        if ($FullResponse) { return $response }
         if ($AllowBusy -and $client.ExitCode -eq 4 -and $response.error.code -eq 'busy') { return $null }
         if ($client.ExitCode -ne $ExpectedExit) { throw "CLI failed for $Arguments ($($client.ExitCode)): $body" }
         if ($Arguments[0] -ne 'desktop' -and $response.mode -ne $ExpectedMode) { throw "Unexpected execution mode for $Arguments" }
@@ -305,6 +315,8 @@ function Test-RiffdenListAndHistory {
 }
 
 $null = New-Item -ItemType Directory -Path $run
+$priorCredentialDir = $env:RIFFDEN_CREDENTIAL_DIR
+$env:RIFFDEN_CREDENTIAL_DIR = Join-Path $run 'credentials'
 try {
     Copy-RiffdenRuntime
     New-RiffdenTestWave
@@ -415,7 +427,9 @@ try {
     Write-Host 'PASS desktop discovery, file launch and forwarding, TAK, draft isolation, readback, undo, task stop, control recovery and lyric review'
     Test-RiffdenListAndHistory
     Test-RiffdenRename
+    if ($Extended) { & (Join-Path $PSScriptRoot 'test-desktop-extended.ps1') }
 } finally {
+    $env:RIFFDEN_CREDENTIAL_DIR = $priorCredentialDir
     if ($null -ne $forwarder) {
         if (-not $forwarder.HasExited) {
             $forwarder.Kill()

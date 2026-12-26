@@ -13,109 +13,241 @@ use std::{
     path::Path,
 };
 
+mod decisions;
+mod extended;
+const WORKSPACE_MARKER: &str = "workspace_preferences_imported";
 const MAX_CONFIG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HISTORY_ROWS: usize = 200_000;
 const EXPANDED_PREFERENCES_MARKER: &str = "expanded_preferences_imported";
 
 /// Each artifact imports independently. Repeated imports preserve v2 choices.
+#[cfg(test)]
 pub fn import(root: &Path, source: &Path) -> Result<Value> {
+    run(root, source, false, None)
+}
+
+pub fn run(root: &Path, source: &Path, preview: bool, approved: Option<&str>) -> Result<Value> {
     let source = fs::canonicalize(source)?;
     if !source.is_dir() {
         return Err(Error::new("migration", "旧版路径必须是目录"));
     }
     let key = path_key(&source.to_string_lossy());
     let mut warnings = Vec::<String>::new();
+    let mut decisions = Vec::new();
+    let mut changes = Vec::new();
     let mut settings_imported = 0usize;
     let mut history_imported = 0usize;
+    let mut configuration = "absent";
+    let mut history = "absent";
     let config = source.join("MusicTag.config");
     let database = source.join("MusicTag.db");
+    let fingerprint = || -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(key.as_bytes());
+        for path in [
+            config.clone(),
+            database.clone(),
+            source.join("MusicTag.db-wal"),
+            root.join("MusicTag.settings.json"),
+        ] {
+            if path.is_file() {
+                let meta = fs::metadata(&path)?;
+                hash.update(meta.len().to_le_bytes());
+                hash.update(format!("{:?}", meta.modified()?).as_bytes());
+                // Bind the preview to the actual legacy rows as well as XML.
+                // Replacing a database with a same-length file can retain its timestamp.
+                if path == config || path.extension().is_some_and(|s| s == "json") {
+                    std::io::copy(
+                        &mut fs::File::open(path)?.take(MAX_CONFIG_BYTES as u64 + 1),
+                        &mut hash,
+                    )?;
+                } else {
+                    std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+                }
+            } else {
+                hash.update([0]);
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    };
+    let plan_id = fingerprint()?;
+    if approved.is_some_and(|v| v != plan_id) {
+        return Err(Error::new(
+            "stale_preview",
+            "旧目录或新版设置在预览后发生变化，请重新预览",
+        ));
+    }
+    let mut history_rows = None;
     if ![&config, &database].iter().any(|path| path.is_file()) {
         warnings
             .push("该目录未发现 MusicTag.config 或 MusicTag.db，请选择旧版程序所在文件夹。".into());
     }
     if config.is_file() {
-        match settings::read(root) {
-            Ok(mut current) => {
-                let persisted = match fs::read(root.join("MusicTag.settings.json")) {
-                    Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(json!({})),
-                    Err(_) => None,
-                };
-                let explicit_file_filter = persisted
-                    .as_ref()
-                    .is_none_or(|saved| saved.get("file_filter_ignore_video").is_some());
-                let mut changed = false;
-                let previous = current["legacy_migrations"][&key].clone();
-                if config.is_file() {
-                    if previous["settings_imported"].as_bool() == Some(true) {
-                        warnings.push(
-                            "该目录的旧配置已导入，本次保留新版设置；新增历史仍会合并。".into(),
-                        );
-                        match upgrade_imported_settings(
-                            &mut current,
-                            persisted.as_ref(),
-                            &key,
-                            &config,
-                            &mut warnings,
-                        ) {
-                            Ok((count, upgraded)) => {
-                                settings_imported = count;
-                                changed = upgraded;
-                            }
-                            Err(error) => warnings.push(format!("旧设置暂未补迁：{error}")),
-                        }
-                    } else {
-                        match read_config(&config).and_then(|values| {
-                            let count = map_settings(
-                                &mut current,
-                                &values,
-                                &source,
-                                explicit_file_filter,
-                                &mut warnings,
-                            )?;
-                            let mut raw = current["legacy_settings"]
-                                .as_object()
-                                .cloned()
-                                .unwrap_or_default();
-                            raw.extend(
-                                values
-                                    .into_iter()
-                                    .filter(|(name, _)| !settings::retired_source_key(name))
-                                    .map(|(name, value)| (name, Value::String(value))),
-                            );
-                            current["legacy_settings"] = Value::Object(raw);
-                            Ok(count)
-                        }) {
-                            Ok(count) => {
-                                settings_imported = count;
-                                set_import_marker(&mut current, &key, "settings_imported");
-                                set_import_marker(&mut current, &key, "source_priorities_imported");
-                                set_import_marker(&mut current, &key, "file_filter_imported");
-                                set_import_marker(&mut current, &key, EXPANDED_PREFERENCES_MARKER);
-                                changed = true;
-                            }
-                            Err(error) => {
-                                warnings.push(format!("旧配置未导入：{error}；其余项目继续处理。"))
-                            }
+        configuration = "failed";
+        let outcome = (|| -> Result<()> {
+            let original = settings::read(root)?;
+            let persisted = settings::choices(root)?;
+            let mut current = original.clone();
+            let previous = current["legacy_migrations"][&key].clone();
+            let values = read_config(&config)?;
+            let first = previous["settings_imported"] != true;
+            let mut changed = first;
+            if first {
+                settings_imported = map_settings(
+                    &mut current,
+                    &values,
+                    &source,
+                    persisted.get("file_filter_ignore_video").is_some(),
+                    Some(&persisted),
+                    &mut warnings,
+                )?;
+                for marker in [
+                    "settings_imported",
+                    "source_priorities_imported",
+                    "file_filter_imported",
+                    EXPANDED_PREFERENCES_MARKER,
+                ] {
+                    set_import_marker(&mut current, &key, marker);
+                }
+            } else {
+                let (count, upgraded) = upgrade_imported_settings(
+                    &mut current,
+                    &persisted,
+                    &key,
+                    &values,
+                    &mut warnings,
+                )?;
+                settings_imported = count;
+                changed = upgraded;
+            }
+            if previous[WORKSPACE_MARKER] != true {
+                settings_imported += extended::map(
+                    &values,
+                    &mut current,
+                    &persisted,
+                    &mut warnings,
+                    &mut decisions,
+                );
+                // Earlier versions exposed priority controls for seven fields.
+                if !first
+                    && let Some(raw) = values.get("CombTagsInfo_SourceItemList")
+                    && let Ok((providers, _)) = provider_preferences(raw)
+                    && current["source_field_priority"]["TITLE"].is_array()
+                {
+                    for name in ["DISCNUMBER", "GENRE", "COMMENT"] {
+                        if current["source_field_priority"][name].is_null() {
+                            current["source_field_priority"][name] = json!(providers);
+                            settings_imported += 1;
                         }
                     }
                 }
-                if changed {
-                    if let Err(error) = settings::save(root, &current) {
-                        settings_imported = 0;
-                        warnings.push(format!("配置保存失败：{error}；修复后可再次导入。"));
+                set_import_marker(&mut current, &key, WORKSPACE_MARKER);
+                changed = true;
+            } else {
+                // Repeat previews still explain what was kept. Do not reapply old choices.
+                let mut shadow = current.clone();
+                extended::map(
+                    &values,
+                    &mut shadow,
+                    &current,
+                    &mut Vec::new(),
+                    &mut decisions,
+                );
+            }
+            if changed {
+                let mut archive = current["legacy_settings"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                for (name, value) in &values {
+                    if !settings::retired_source_key(name) && !settings::secret_key(name) {
+                        if first {
+                            archive.insert(name.clone(), json!(value));
+                        } else {
+                            archive.entry(name.clone()).or_insert_with(|| json!(value));
+                        }
                     }
+                }
+                current["legacy_settings"] = Value::Object(archive);
+            }
+            settings::refresh_inherited(&mut current, &persisted);
+            decisions::describe(
+                &values,
+                &source,
+                &current,
+                &persisted,
+                &previous,
+                &mut decisions,
+            )?;
+            for (key, value) in current.as_object().into_iter().flatten() {
+                if key.starts_with("legacy_")
+                    || key.starts_with('_')
+                    || key.starts_with("lastfm_")
+                    || settings::secret_key(key)
+                {
+                    continue;
+                }
+                if original[key] != *value {
+                    changes.push(settings::public(
+                        json!({"target":key,"before":original[key],"after":value}),
+                    ));
                 }
             }
-            Err(error) => warnings.push(format!(
-                "无法读取新版设置，旧配置暂未合并：{error}；历史继续处理。"
-            )),
+            if changed && !preview {
+                if fingerprint()? != plan_id {
+                    return Err(Error::new(
+                        "stale_preview",
+                        "导入过程中配置发生变化，请重试",
+                    ));
+                }
+                settings::save_imported(root, &current)?;
+            }
+            configuration = if !changed || (!first && settings_imported == 0) {
+                "unchanged"
+            } else if decisions.iter().any(|row| row["status"] == "invalid") {
+                "partial"
+            } else {
+                "imported"
+            };
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            if error.code == "stale_preview" {
+                return Err(error);
+            }
+            settings_imported = 0;
+            warnings.push(format!(
+                "旧配置未导入：{}。其余项目继续处理。",
+                error.message
+            ));
         }
     }
-    if database.is_file() {
+    if preview && database.is_file() {
+        match Connection::open_with_flags(
+            &database,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .and_then(|db| {
+            db.query_row("SELECT count(*) FROM tagshistory", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        }) {
+            Ok(n) => {
+                history = "available";
+                history_rows = Some(n);
+            }
+            Err(error) => {
+                history = "failed";
+                warnings.push(format!("旧历史无法预览：{error}"))
+            }
+        }
+    } else if database.is_file() {
+        history = "failed";
         match import_history(root, &database, &source) {
             Ok(outcome) => {
                 history_imported = outcome.imported;
+                history = outcome.status;
                 warnings.extend(outcome.warnings);
             }
             Err(error) => warnings.push(format!(
@@ -126,8 +258,35 @@ pub fn import(root: &Path, source: &Path) -> Result<Value> {
     if source.join("temp/Undo").exists() {
         warnings.push("旧版撤销使用内存标签快照及临时歌词/封面片段，无法转换成新版整文件备份；旧历史可查看，新版撤销从首次保存开始。".into());
     }
+    let parts = [configuration, history];
+    if preview && fingerprint()? != plan_id {
+        return Err(Error::new(
+            "stale_preview",
+            "预览过程中目录发生变化，请重试",
+        ));
+    }
+    let status = if parts.iter().all(|s| *s == "absent") {
+        "no_source"
+    } else if parts.contains(&"partial")
+        || parts.contains(&"failed")
+            && parts
+                .iter()
+                .any(|s| matches!(*s, "imported" | "unchanged" | "available"))
+    {
+        "partial"
+    } else if parts.contains(&"failed") {
+        "failed"
+    } else if preview {
+        "preview"
+    } else if parts.contains(&"imported") {
+        "imported"
+    } else {
+        "unchanged"
+    };
     Ok(
-        json!({"settings_imported": settings_imported, "history_imported": history_imported,
+        json!({"migration_status":status,"configuration":configuration,"history":history,
+        "preview":preview,"preview_id":plan_id,"changes":changes,"decisions":decisions,"history_rows":history_rows,
+        "settings_imported": settings_imported, "history_imported": history_imported,
         "warnings": warnings}),
     )
 }
@@ -146,9 +305,9 @@ fn set_import_marker(settings: &mut Value, source: &str, field: &str) {
 /// persisted document distinguishes a saved choice from a synthesized default.
 fn upgrade_imported_settings(
     current: &mut Value,
-    persisted: Option<&Value>,
+    persisted: &Value,
     source: &str,
-    config: &Path,
+    values: &BTreeMap<String, String>,
     warnings: &mut Vec<String>,
 ) -> Result<(usize, bool)> {
     let markers = &current["legacy_migrations"][source];
@@ -158,13 +317,10 @@ fn upgrade_imported_settings(
     if !(needs_priorities || needs_video_filter || needs_preferences) {
         return Ok((0, false));
     }
-    let persisted =
-        persisted.ok_or_else(|| Error::new("settings", "无法确认哪些新版设置已保存"))?;
-    let values = read_config(config)?;
     let mut count = 0;
     let mut mapped_sources = Map::new();
     if needs_priorities || needs_preferences {
-        map_source_lists(&values, &mut mapped_sources, warnings);
+        map_source_lists(values, &mut mapped_sources, warnings);
     }
     if needs_priorities {
         count += merge_source_priorities(current, &mut mapped_sources, warnings);
@@ -173,7 +329,9 @@ fn upgrade_imported_settings(
                 .get("CombTagsInfo_SourceItemList")
                 .and_then(|raw| provider_preferences(raw).ok())
                 .map(|(order, _)| json!(order));
-            if previous_order.as_ref() == Some(&current["providers"]) {
+            if persisted.get("providers").is_none()
+                && previous_order.as_ref() == Some(&current["providers"])
+            {
                 current["providers"] = providers.clone();
                 count += 1;
             } else if &current["providers"] != providers {
@@ -198,7 +356,7 @@ fn upgrade_imported_settings(
     }
     if needs_preferences {
         let mut mapped = Map::new();
-        count += map_added_preferences(&values, current, &mut mapped, Some(persisted));
+        count += map_added_preferences(values, current, &mut mapped, Some(persisted));
         if let Some(limits) = mapped_sources.remove("online_provider_search_limits") {
             mapped.insert("online_provider_search_limits".into(), limits);
         }
@@ -259,16 +417,16 @@ fn map_settings(
     values: &BTreeMap<String, String>,
     source: &Path,
     explicit_file_filter: bool,
+    persisted: Option<&Value>,
     warnings: &mut Vec<String>,
 ) -> Result<usize> {
     let mut mapped = Map::new();
-    if !explicit_file_filter {
-        if let Some(value) = values
+    if !explicit_file_filter
+        && let Some(value) = values
             .get("FileFilterIgnoreVideoFile")
             .and_then(|value| boolean(value))
-        {
-            mapped.insert("file_filter_ignore_video".into(), json!(value));
-        }
+    {
+        mapped.insert("file_filter_ignore_video".into(), json!(value));
     }
     for (old, new) in [
         ("ID3v2Version", "id3v2_version"),
@@ -327,7 +485,11 @@ fn map_settings(
             "en" => "en-US",
             other => other,
         };
-        mapped.insert("language".into(), json!(language));
+        if matches!(language, "zh-CN" | "zh-TW" | "en-US") {
+            mapped.insert("language".into(), json!(language));
+        } else {
+            warnings.push("旧语言选项无法识别，保留新版语言。".into())
+        }
     }
     if let Some(country) = values.get("ItunesSearchParams_Country") {
         let country = country.trim();
@@ -414,7 +576,7 @@ fn map_settings(
         };
         mapped.insert("lyric_translation_connector".into(), json!(connector));
     }
-    let added_options = map_added_preferences(values, current, &mut mapped, None);
+    let added_options = map_added_preferences(values, current, &mut mapped, persisted);
     for (old, new, multiplier, maximum) in [
         (
             "PictureSizeLimitsKB",
@@ -453,7 +615,9 @@ fn map_settings(
             count += 1;
             continue;
         }
-        if !current[&key].is_null() && current[&key] != default_values[&key] {
+        if persisted.is_some_and(|v| v.get(&key).is_some())
+            || !current[&key].is_null() && current[&key] != default_values[&key]
+        {
             warnings.push(format!(
                 "新版 {key} 已有自定义值，已保留；旧值可在 legacy_settings 中查看。"
             ));
@@ -608,11 +772,20 @@ fn map_source_lists(
     let mut providers = Vec::<String>::new();
     let mut limits = Map::new();
     // v1 text priorities applied to the whole text record, so the same order
-    // initializes each of the five independently configurable text fields.
+    // initializes each of the eight independently configurable text fields.
     for (key, fields) in [
         (
             "CombTagsInfo_SourceItemList",
-            &["TITLE", "ARTIST", "ALBUM", "DATE", "TRACKNUMBER"][..],
+            &[
+                "TITLE",
+                "ARTIST",
+                "ALBUM",
+                "DATE",
+                "TRACKNUMBER",
+                "DISCNUMBER",
+                "GENRE",
+                "COMMENT",
+            ][..],
         ),
         ("LyricInfo_SourceItemList", &["LYRICS"][..]),
         ("PictureInfo_SourceItemList", &["COVER"][..]),
@@ -639,36 +812,47 @@ fn map_source_lists(
                         unsupported.join("、")
                     ));
                 }
-                if !raw.trim().is_empty() {
-                    if let Ok(items) = serde_json::from_str::<Vec<Value>>(raw) {
-                        for item in items {
-                            let source = item["Src"]
-                                .as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| item["Src"].to_string());
-                            let Some(provider) = legacy_provider(&source) else {
-                                continue;
-                            };
-                            let Some(limit) = item["WebSearchItemsLimit"]
-                                .as_u64()
-                                .or_else(|| {
-                                    item["WebSearchItemsLimit"]
-                                        .as_str()
-                                        .and_then(|value| value.trim().parse().ok())
-                                })
-                                .filter(|limit| *limit != 0)
-                            else {
-                                continue;
-                            };
-                            if limit <= music_tag_providers::MAX_SEARCH_LIMIT as u64 {
-                                limits
-                                    .entry(provider.to_owned())
-                                    .or_insert_with(|| json!(limit));
+                if !raw.trim().is_empty()
+                    && let Ok(items) = serde_json::from_str::<Vec<Value>>(raw)
+                {
+                    for item in items {
+                        if item["Enabled"]
+                            .as_bool()
+                            .or_else(|| item["Enabled"].as_str().and_then(boolean))
+                            != Some(true)
+                        {
+                            continue;
+                        }
+                        let source = item["Src"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| item["Src"].to_string());
+                        let Some(provider) = legacy_provider(&source) else {
+                            continue;
+                        };
+                        let Some(limit) = item["WebSearchItemsLimit"]
+                            .as_u64()
+                            .or_else(|| {
+                                item["WebSearchItemsLimit"]
+                                    .as_str()
+                                    .and_then(|value| value.trim().parse().ok())
+                            })
+                            .filter(|limit| *limit != 0)
+                        else {
+                            continue;
+                        };
+                        if limit <= music_tag_providers::MAX_SEARCH_LIMIT as u64 {
+                            if let Some(previous) = limits.get(provider).and_then(Value::as_u64) {
+                                if previous != limit {
+                                    warnings.push(format!("旧 {provider} 的启用条数有冲突，{key} 为 {limit}。按组合资料、歌词、封面顺序采用首个启用值 {previous}。"))
+                                }
                             } else {
-                                warnings.push(format!(
-                                    "旧 {provider} 来源的条数 {limit} 超出新版范围，原值已保留。"
-                                ));
+                                limits.insert(provider.to_owned(), json!(limit));
                             }
+                        } else {
+                            warnings.push(format!(
+                                "旧 {provider} 来源的条数 {limit} 超出新版范围，原值已保留。"
+                            ));
                         }
                     }
                 }
@@ -777,7 +961,8 @@ fn provider_preferences(raw: &str) -> std::result::Result<(Vec<String>, Vec<Stri
     Ok((
         enabled
             .into_iter()
-            .filter_map(|(_, provider)| seen.insert(provider).then(|| provider.to_owned()))
+            .filter(|&(_, provider)| seen.insert(provider))
+            .map(|(_, provider)| provider.to_owned())
             .collect(),
         unsupported,
     ))
@@ -815,6 +1000,7 @@ struct HistoryRecord {
     tags: String,
 }
 struct HistoryOutcome {
+    status: &'static str,
     imported: usize,
     warnings: Vec<String>,
 }
@@ -833,6 +1019,7 @@ fn import_history(root: &Path, database: &Path, source: &Path) -> Result<History
     )?;
     if !exists {
         return Ok(HistoryOutcome {
+            status: "absent",
             imported: 0,
             warnings: vec!["MusicTag.db 中没有旧版 tagshistory 表，未发现可导入的旧历史。".into()],
         });
@@ -948,14 +1135,14 @@ fn import_history(root: &Path, database: &Path, source: &Path) -> Result<History
             };
             if let Some(id) = earlier {
                 transaction.execute(
-                    "UPDATE history SET created_at=?1 WHERE id=?2",
+                    "UPDATE history SET created_at=?1,operation_state='imported' WHERE id=?2",
                     params![record.created_at, id],
                 )?;
                 repaired += 1;
                 id
             } else {
                 transaction.execute(
-                    "INSERT INTO history(path,path_key,created_at,tags) VALUES(?1,?2,?3,?4)",
+                    "INSERT INTO history(path,path_key,created_at,tags,operation_state) VALUES(?1,?2,?3,?4,'imported')",
                     params![record.path, file_key, record.created_at, record.tags],
                 )?;
                 imported += 1;
@@ -991,7 +1178,20 @@ fn import_history(root: &Path, database: &Path, source: &Path) -> Result<History
             "已修复 {repaired} 条早期导入历史的创建时间，恢复为旧版记录时间。"
         ));
     }
-    Ok(HistoryOutcome { imported, warnings })
+    let status = if invalid > 0 && imported + repaired + skipped == 0 {
+        "failed"
+    } else if invalid > 0 {
+        "partial"
+    } else if imported + repaired > 0 {
+        "imported"
+    } else {
+        "unchanged"
+    };
+    Ok(HistoryOutcome {
+        status,
+        imported,
+        warnings,
+    })
 }
 
 fn history_record(
@@ -1159,10 +1359,10 @@ fn read_xml(text: &str) -> Result<BTreeMap<String, String>> {
                         }
                     }
                 }
-                if name == "value" {
-                    if let Some(key) = &conventional_name {
-                        values.insert(key.clone(), value);
-                    }
+                if name == "value"
+                    && let Some(key) = &conventional_name
+                {
+                    values.insert(key.clone(), value);
                 }
                 if name == "setting" {
                     conventional_name = None;

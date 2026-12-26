@@ -16,7 +16,7 @@ state="$HOME/.local/share/riffden"
 
 ## Windows 便携包
 
-解压完整的 Windows x64 便携包，在包含 `music-tag-cli.exe` 和 `MusicTag.WinUI.exe` 的目录打开 PowerShell。源码构建的对应目录为 `dist/MusicTag`。程序目录需要可写，设置、数据库、备份和缓存随目录保存。
+解压完整的 Windows x64 便携包，在包含 `music-tag-cli.exe` 和 `MusicTag.WinUI.exe` 的目录打开 PowerShell。源码构建的便携程序在 `dist/releases/` 下按版本和时间分目录保存。程序目录需要可写，设置、数据库、备份和缓存随目录保存。
 
 ```powershell
 $cli = (Resolve-Path -LiteralPath .\music-tag-cli.exe).Path
@@ -72,7 +72,7 @@ $track = 'D:\音乐\曲目 01.flac'
 & $cli --mode headless tags history $track
 ```
 
-`tags set` 直接保存。省略的字段保留原值，`--untag COMMENT` 清空备注。执行 `tags clear 文件 --tag GENRE` 清空流派，省略字段选择会清空所有标签及封面。需要恢复最近的文件备份时执行 `& $cli tags undo $track`。
+`tags set` 直接保存。省略的字段保留原值，`--untag COMMENT` 清空备注。执行 `tags clear 文件 --tag GENRE` 清空流派，省略字段选择会清空所有标签及封面。脚本要全清时明确传 `--clear-all`，不要与 `--tag`、`updates` 混用。删除内嵌歌词或全清会保留外置文件。需要恢复最近的文件备份时执行 `& $cli tags undo $track`。
 
 按字段筛选时，在目录后传 `--query` 和 `--file-field`。可选 `any`、`path`、`name`、`title`、`artist`、`album`、`albumartist`、`year`、`track`、`disc`、`genre`、`composer`、`lyricist`、`comment` 或 `lyrics`。下例筛选艺术家字段。
 
@@ -150,7 +150,7 @@ if ($items.Count -gt 0) {
 
 移动成功后使用返回的 `from` 和 `path` 更新后续操作路径。`files pending` 可检查待恢复的移动。`list remove` 从当前列表移除，`files recycle` 将明确指定的本机文件移入回收站。
 
-改名预览可用 `--number-conflicts` 为重名追加编号。旁挂同步在预览和提交时使用相同选项。同步用 `--sidecars`，关闭用 `--no-sidecars`。模板可用 `{albumartist}`、`{comment}`、`{composer}`、`{lyricist}`、`{disc}`、`{genre}` 和两位音轨序号 `{track:02}`。
+保留预览行中的 `source_version`、`plan_id`、`destination_root`、`include_sidecars` 和 `sidecars`，不要只手写起点和终点。改名预览可用 `--number-conflicts` 为重名追加编号。旁挂同步在预览和提交时使用相同选项。同步用 `--sidecars`，关闭用 `--no-sidecars`。`{artist}` 按配置连接全部艺术家，`{first_artist}` 只使用首位。模板可用 `{albumartist}`、`{comment}`、`{composer}`、`{lyricist}`、`{disc}`、`{genre}` 和两位音轨序号 `{track:02}`。
 
 ```powershell
 $rename = & $cli --mode headless rename preview $track --pattern '{track:02} - {title}' --sidecars --number-conflicts | ConvertFrom-Json
@@ -165,9 +165,28 @@ $rename.data | Format-Table from, to, error
 & $cli --mode headless tags redecode $track --field TITLE --original-bytes --to-encoding gb18030
 ```
 
+### 保存前核对与重试
+
+`tags preview` 使用与 `tags set` 相同的参数。下例只生成预览，核对字段、输出和警告后再执行最后一行。
+
+```powershell
+$edit = @($track, '--set', 'COMMENT=Side A; Side B')
+$plan = & $cli --mode headless tags preview @edit | ConvertFrom-Json
+if (!$plan.ok) { throw ($plan | ConvertTo-Json -Depth 8) }
+$plan.data.items | ConvertTo-Json -Depth 8
+# $saved = & $cli --mode headless tags set @edit --preview-id $plan.data.preview_id | ConvertFrom-Json
+```
+
+- `--mp3-layers sync` 同步旧标签中已有且可表示的字段。`primary` 只写 ID3v2。`remove_legacy` 明确移除旧层，需先确认希望删除。`--skip-hardlinks` 跳过多硬链接文件。
+- 图片可传字节数组或 Base64。`--compact-pictures` 使返回使用 Base64。`picture_mode` 支持 `append`、`replace_front`、`replace_all`。独立写入图片数组的默认行为为整体替换，多选桌面编辑默认追加。
+- 自动歌词输出、直接导出和批量导出默认保护已有目标。直接导出仅在用户要求覆盖同类文件时才传 `--overwrite`。在线策略中明确选择覆盖的输出按逐项策略执行。
+- 音频已提交但旁挂失败时，检查 `data.succeeded` 和 `data.failed` 中的 `retry` 对象，将它们原样装入 `{"items":[...]}` 传给 `batch retry --input -`。它只处理失败的输出。若目标已存在，应先核对文件，不要为重试移除他人文件。
+- `files pending` 显示尚未核实的写入及移动。仅对 `kind=write`，检查文件与备份后可执行 `files confirm 文件 --history-id N --source-version VERSION`。`--keep-current` 明确接受外部修改并保留备份，不能跨越该记录继续撤销。移动未决时须单独核对原件、目标和恢复副本。
+- `migration preview 目录` 生成旧配置导入确认单，传 `migration import 目录 --preview-id ID` 执行同一计划。`settings set --input -` 可通过标准输入设置 `lastfm_api_key`。普通设置读取只返回配置状态，不返回密钥。
+
 ### 按曲处理歌词与封面
 
-`batch preview` 和 `batch apply` 使用相同操作名和选项。可按曲导入同名歌词文件（`lyrics_import`）、导出内嵌歌词（`lyrics_export`）、清理原词（`lyrics_transform`）、提取封面（`cover_export`）或调整各曲图片（`cover_resize`）。检查 `data.items` 和 `data.failed` 后，再提交要处理的预览行。保留每行的版本、输出路径和预览参数。
+`batch preview` 和 `batch apply` 使用相同操作名和选项。可按曲导入同名歌词文件（`lyrics_import`）、导出内嵌歌词（`lyrics_export`）、清理原词（`lyrics_transform`）、提取封面（`cover_export`）或调整各曲图片（`cover_resize`）。检查 `data.items` 和 `data.failed` 后，再提交要处理的预览行。保留每行的版本、输出路径和预览参数。遇到 `requires_confirmation` 时先显式指定文件编码再生成预览。空歌词不能隐式清空原标签。
 
 ```powershell
 $tracks = @($track, 'D:\音乐\曲目 02.flac')
@@ -267,6 +286,6 @@ try {
 | 5 | `uncertain` | 先查文件、操作记录与恢复状态，再决定如何处理。 |
 | 130 | `cancelled` | 终止同一流程，汇报已完成与尚未完成的部分。 |
 
-操作响应包含 `version`、`mode`、`command`、`request_id`、`task_id`、`ok` 和 `status`。批量保存还要核对 `succeeded`、`failed`、`uncertain`、`unreported`，以及成功项内的 `tag_saved` 和 `exports`。网络来源的可用性、第三方账号设置和系统解码器会影响实际结果。
+操作响应包含 `version`、`mode`、`command`、`request_id`、`task_id`、`ok` 和 `status`。批量保存还要核对 `succeeded`、`failed`、`uncertain`、`skipped`、`interrupted`、`not_started`、`unreported`，以及成功项内的 `tag_saved` 和 `exports`。`summary.written` 是实际写入数，`unchanged`、`duplicate`、`partial` 分开统计。`batch history --limit 100 --offset 100` 读取下一页，`batch cleanup --keep 1000` 只预览可清理的旧批次。桌面等待实际进度时可用 `--desktop-idle-ms` 设置空闲时限，用 `--cancel-wait-ms` 设置停止后的回执等待时间。超时仍无回执要先检查结果，不要再次提交。网络来源的可用性、第三方账号设置和系统解码器会影响实际结果。
 
 旧脚本仍可通过 `--request 请求文件.json` 或无子命令的标准输入向核心发送单个 JSON 对象，例如 `{"command":"info"}`。旧入口直接调用核心并保留原来的响应结构。新工作流使用子命令以获得桌面联动、任务管理和细分退出码。

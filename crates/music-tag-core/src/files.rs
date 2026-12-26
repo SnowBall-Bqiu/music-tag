@@ -14,8 +14,15 @@ use std::{
 };
 
 mod batch_undo;
-pub(crate) use batch_undo::undo_batch;
-pub(crate) use store::{batch_operations, begin_batch_operation};
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_attributes;
+mod plan;
+pub(crate) use batch_undo::{batch_targets, check_batch, undo_batch};
+use plan::rename_moves;
+pub(crate) use plan::{RenameItem, manual_rename_preview, mark_collisions, move_preview};
+#[cfg(test)]
+use store::batch_operations;
+pub(crate) use store::begin_batch_operation;
 
 pub const EXTENSIONS: &[&str] = &[
     "aac", "aiff", "aif", "aifc", "ape", "dff", "dsf", "flac", "mpc", "mp3", "mp4", "m4a", "ogg",
@@ -160,7 +167,7 @@ pub fn replace(source: &Path, destination: &Path) -> Result<()> {
             }
             return Ok(());
         }
-        return move_without_replace(source, destination);
+        move_without_replace(source, destination)
     }
     #[cfg(not(windows))]
     {
@@ -206,6 +213,11 @@ pub fn read(path: &Path) -> Result<AudioFile> {
     let path = normalized(path)?;
     let mut audio = music_tag_taglib::read(&path).map_err(|e| Error::new("taglib", e))?;
     audio.path = display(&path);
+    for picture in &mut audio.pictures {
+        if let Ok(mime) = crate::covers::actual_mime(&picture.data) {
+            picture.mime_type = mime.into();
+        }
+    }
     Ok(audio)
 }
 
@@ -214,6 +226,14 @@ fn summary_with_presence(path: &Path) -> Result<music_tag_taglib::AudioSummary> 
     let mut summary = music_tag_taglib::read_summary(&path).map_err(|e| Error::new("taglib", e))?;
     summary.audio.path = display(&path);
     Ok(summary)
+}
+
+pub(crate) fn validate_mutable_audio(path: &Path) -> Result<()> {
+    plan::validate_source(path, true)?;
+    // Plan IDs detect stale data, but callers can also submit handcrafted JSON.
+    // Validate the current audio container before any directory or shell change.
+    read_summary(path)?;
+    Ok(())
 }
 
 pub fn read_summary(path: &Path) -> Result<AudioFile> {
@@ -301,23 +321,30 @@ pub fn scan_with_options(
             continue;
         }
         let _item = progress.item(display(&absolute));
-        match summary_with_presence(&absolute) {
-            Ok(summary) => {
+        let snapshot = (|| -> Result<_> {
+            let file = fs::File::open(&absolute)?;
+            let metadata = file.metadata()?;
+            let summary = summary_with_presence(&absolute)?;
+            same_file_state(&absolute, &metadata)?;
+            let revision = edit_revision(&file, &metadata)?;
+            Ok((summary, metadata, revision))
+        })();
+        match snapshot {
+            Ok((summary, metadata, revision)) => {
                 if ignore_video && summary.is_video == Some(true) {
                     filtered_video += 1;
                     continue;
                 }
                 let audio = summary.audio;
-                let metadata = fs::metadata(&absolute).ok();
                 let modified_unix_seconds = metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.modified().ok())
+                    .modified()
+                    .ok()
                     .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
                     .map(|duration| duration.as_secs());
                 files.push(json!({"path":audio.path,"name":absolute.file_name().unwrap_or_default().to_string_lossy(),
                 "format":audio.format,"duration_ms":audio.duration_ms,"bitrate":audio.bitrate,
                 "sample_rate":audio.sample_rate,"channels":audio.channels,"bits_per_sample":audio.bits_per_sample,
-                "file_size_bytes":metadata.map(|metadata| metadata.len()),"modified_unix_seconds":modified_unix_seconds,
+                "file_size_bytes":metadata.len(),"edit_revision":revision,"modified_unix_seconds":modified_unix_seconds,
                 "tags":audio.tags,"tag_formats":audio.tag_formats,"has_picture":summary.has_picture,
                 "is_video":summary.is_video,"picture_count":null}));
             }
@@ -332,6 +359,8 @@ pub fn scan_with_options(
 
 #[derive(Clone, Deserialize)]
 pub struct SaveOptions {
+    #[serde(flatten)]
+    pub intent: SaveIntent,
     pub paths: Vec<String>,
     #[serde(default)]
     pub updates: BTreeMap<String, Option<Vec<String>>>,
@@ -342,17 +371,90 @@ pub struct SaveOptions {
     pub keep_modified_time: Option<bool>,
 }
 
-pub fn save(root: &Path, options: SaveOptions, cancelled: &AtomicBool) -> Result<Value> {
-    save_with_policy(root, options, cancelled, false)
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PictureMode {
+    Append,
+    ReplaceFront,
+    #[default]
+    ReplaceAll,
+}
+#[derive(Default, Deserialize, Clone)]
+#[serde(default)]
+pub(crate) struct SaveIntent {
+    pub picture_mode: PictureMode,
+    pub mp3_layers: Option<music_tag_taglib::LayerPolicy>,
+    #[serde(skip)]
+    pub prepared: bool,
+    #[serde(skip)]
+    pub output_versions: crate::exports::OutputVersions,
+    #[serde(skip)]
+    pub automatic_targets: Option<std::collections::HashMap<String, PathBuf>>,
+    pub source_versions: BTreeMap<String, String>,
+    pub edit_revisions: BTreeMap<String, String>,
+    pub resume: BTreeMap<String, Resume>,
+    pub skip_hardlinks: bool,
+    pub protect_instrumental: bool,
 }
 
-pub(crate) fn save_in_operation(
-    root: &Path,
-    options: SaveOptions,
+#[derive(Default, Deserialize, Clone)]
+#[serde(default)]
+pub(crate) struct Resume {
+    pub fields: HashSet<String>,
+    pub exports: HashSet<String>,
+    pub source_version: Option<String>,
+    pub automatic_path: Option<String>,
+}
+pub(crate) fn instrumental(path: &Path, audio: &AudioFile) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(crate::online_application::is_instrumental)
+        || audio.tags.get("TITLE").is_some_and(|v| {
+            v.iter()
+                .any(|t| crate::online_application::is_instrumental(t))
+        })
+}
+
+fn front_index(audio: &AudioFile) -> Option<usize> {
+    audio
+        .pictures
+        .iter()
+        .position(|p| p.picture_type == 3)
+        .or_else(|| {
+            (!audio.pictures.is_empty()
+                && matches!(audio.format.to_ascii_uppercase().as_str(), "MP4" | "M4A"))
+            .then_some(0)
+        })
+}
+pub(crate) fn picture_plan(
+    paths: &[String],
+    mode: PictureMode,
     cancelled: &AtomicBool,
-    operation_id: &str,
 ) -> Result<Value> {
-    save_with_field_policy_in_operation(root, options, cancelled, &[], false, None, operation_id)
+    let mut removed = 0;
+    let mut versions = BTreeMap::new();
+    for raw in paths {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "任务已取消"));
+        }
+        let path = Path::new(raw);
+        let version = preview_version(path)?;
+        let audio = read(path)?;
+        if preview_version(path)? != version {
+            return Err(Error::new("stale_preview", "核对封面时文件发生变化"));
+        }
+        versions.insert(raw, version);
+        removed += match mode {
+            PictureMode::Append => 0,
+            PictureMode::ReplaceFront => usize::from(front_index(&audio).is_some()),
+            PictureMode::ReplaceAll => audio.pictures.len(),
+        };
+    }
+    Ok(json!({"removed":removed,"versions":versions}))
+}
+
+pub fn save(root: &Path, options: SaveOptions, cancelled: &AtomicBool) -> Result<Value> {
+    save_with_policy(root, options, cancelled, false)
 }
 
 /// Re-evaluate fill-only edits against the snapshot held by read_guard, rather
@@ -492,11 +594,17 @@ fn save_with_context(
     let keep_time = options
         .keep_modified_time
         .unwrap_or(settings["keep_modified_time"].as_bool().unwrap_or(false));
+    let layers = options
+        .intent
+        .mp3_layers
+        .unwrap_or(serde_json::from_value(settings["mp3_layers"].clone())?);
     let backup_enabled = settings["backup_enabled"].as_bool().unwrap_or(true);
     let count = settings["history_limit"].as_u64().unwrap_or(20) as usize;
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
     let mut uncertain = Vec::new();
+    let mut interrupted = Vec::new();
+    let mut skipped = Vec::new();
     let mut seen = HashSet::new();
     for raw in &options.paths {
         if cancelled.load(Ordering::Relaxed) {
@@ -505,31 +613,110 @@ fn save_with_context(
         let _item = progress.item(raw);
         let path = Path::new(raw);
         let mut export_results = Vec::new();
+        let resume = options.intent.resume.get(raw);
+        let automatic_retry = resume.and_then(|r| r.automatic_path.as_deref());
+        let new_pictures = options
+            .pictures
+            .as_ref()
+            .filter(|_| !resume.is_some_and(|r| r.fields.contains("COVER")));
+        let filtered;
+        let online_exports = if let (Some(done), Some(rows)) = (resume, online_exports) {
+            filtered = rows
+                .iter()
+                .filter(|e| !done.exports.contains(&e.field))
+                .cloned()
+                .collect::<Vec<_>>();
+            Some(filtered.as_slice())
+        } else {
+            online_exports
+        };
         let mut tag_saved = false;
+        let mut history_pending = false;
+        let mut duplicate = false;
         let outcome = (|| -> Result<Vec<String>> {
             let path = normalized(path)?;
             ensure_no_pending_move(root, &path)?;
             if !seen.insert(store::normalized_key(&path)) {
+                duplicate = true;
                 return Ok(Vec::new());
             }
             if options.updates.is_empty()
                 && options.pictures.is_none()
                 && !options.clear
                 && online_exports.is_none_or(|exports| exports.is_empty())
+                && automatic_retry.is_none()
+                && layers != music_tag_taglib::LayerPolicy::RemoveLegacy
             {
                 return Ok(Vec::new());
             }
             let guard = read_guard(&path)?;
             let meta = guard.metadata()?;
-            if let Some(expected) = expected_version {
-                if version_for_file(&guard, &meta)? != expected {
-                    return Err(Error::new("file_changed", "文件自预览后已改变，请重新预览"));
+            if let Some(expected) = options.intent.edit_revisions.get(raw)
+                && edit_revision(&guard, &meta)? != *expected
+            {
+                return Err(Error::new(
+                    "file_changed",
+                    "编辑期间文件已改变，保留草稿，请核对后重新读取",
+                ));
+            }
+            if let Some(expected) = expected_version
+                .or_else(|| options.intent.source_versions.get(raw).map(String::as_str))
+                && version_for_file(&guard, &meta)? != expected
+            {
+                return Err(Error::new("file_changed", "文件自预览后已改变，请重新预览"));
+            }
+            if let Some(done) = resume {
+                if let Some(expected) = &done.source_version {
+                    if version_for_file(&guard, &meta)? != *expected {
+                        return Err(Error::new(
+                            "file_changed",
+                            "上次保存后文件已改变，请先检查当前内容",
+                        ));
+                    }
+                } else if automatic_retry.is_some() {
+                    return Err(Error::new("argument", "重试自动歌词需要已保存的文件版本"));
                 }
             }
             let original = read(&path)?;
-            let updates: BTreeMap<_, _> = options
+            if let Some(expected) = automatic_retry {
+                let output = crate::lyrics::sidecar_path(&path, &original.tags, &settings)?;
+                if online_exports.is_some()
+                    || settings["save_sidecar_lyrics"] != true
+                    || display(&output) != expected
+                    || options.clear
+                {
+                    return Err(Error::new(
+                        "stale_preview",
+                        "歌词导出目标或设置已经改变，请重新预览",
+                    ));
+                }
+            }
+            let skip_lyrics = options.intent.protect_instrumental
+                && (options.updates.contains_key("LYRICS")
+                    || online_exports.is_some_and(|rows| rows.iter().any(|e| e.field == "LYRICS")))
+                && instrumental(&path, &original);
+            let export_subset = if skip_lyrics {
+                online_exports.map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|e| e.field != "LYRICS")
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                None
+            };
+            let online_exports = export_subset.as_deref().or(online_exports);
+            let secondary = original.format.eq_ignore_ascii_case("mp3")
+                && original
+                    .tag_formats
+                    .iter()
+                    .any(|v| matches!(v.as_str(), "APEv2" | "ID3v1"));
+            let mut updates: BTreeMap<_, _> = options
                 .updates
                 .iter()
+                .filter(|(key, _)| !resume.is_some_and(|r| r.fields.contains(key.as_str())))
+                .filter(|(key, _)| !skip_lyrics || key.as_str() != "LYRICS")
                 .filter(|(key, _)| {
                     !fill_empty_fields.contains(key)
                         || !original.tags.get(*key).is_some_and(|values| {
@@ -538,6 +725,7 @@ fn save_with_context(
                 })
                 .filter(|(key, value)| {
                     options.clear
+                        || (secondary && layers != music_tag_taglib::LayerPolicy::Primary)
                         || match value {
                             Some(values) => original.tags.get(*key) != Some(values),
                             None => original.tags.contains_key(*key),
@@ -545,9 +733,27 @@ fn save_with_context(
                 })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
-            let pictures = options
-                .pictures
-                .as_ref()
+            let mut merged;
+            let requested = match (new_pictures, options.intent.picture_mode) {
+                (Some(incoming), PictureMode::Append | PictureMode::ReplaceFront) => {
+                    if incoming.is_empty() {
+                        None
+                    } else {
+                        merged = original.pictures.clone();
+                        if options.intent.picture_mode == PictureMode::ReplaceFront {
+                            if let Some(index) = front_index(&original) {
+                                merged.remove(index);
+                            }
+                            merged.splice(..0, incoming.iter().cloned());
+                        } else {
+                            merged.extend(incoming.iter().cloned());
+                        }
+                        Some(&merged)
+                    }
+                }
+                (other, _) => other,
+            };
+            let pictures = requested
                 .filter(|_| !fill_empty_cover || original.pictures.is_empty())
                 .filter(|pictures| {
                     options.clear
@@ -562,8 +768,14 @@ fn save_with_context(
                                     || left.picture_type != right.picture_type
                             })
                 });
-            if updates.is_empty() && pictures.is_none() && !options.clear {
-                let mut warnings = if options.updates.is_empty() && options.pictures.is_none() {
+            if updates.is_empty()
+                && pictures.is_none()
+                && !options.clear
+                && !(secondary && layers == music_tag_taglib::LayerPolicy::RemoveLegacy)
+            {
+                let mut warnings = if skip_lyrics {
+                    vec!["已按本曲标题或文件名跳过伴奏歌词及其旁挂。".into()]
+                } else if options.updates.is_empty() && options.pictures.is_none() {
                     Vec::new()
                 } else {
                     vec!["字段内容未变化或按填空策略保留，未执行标签写入。".into()]
@@ -576,10 +788,21 @@ fn save_with_context(
                         root,
                         &path,
                         exports,
+                        &options.intent.output_versions,
                         &settings,
                         &mut export_results,
                         &mut warnings,
                     )?;
+                }
+                if automatic_retry.is_some() {
+                    export_automatic(
+                        root,
+                        &path,
+                        &original,
+                        &settings,
+                        &mut export_results,
+                        &mut warnings,
+                    );
                 }
                 return Ok(warnings);
             }
@@ -587,6 +810,49 @@ fn save_with_context(
                 return Err(Error::new("readonly", "文件是只读的，请先解除只读属性"));
             }
             let mut preparation_warnings = Vec::new();
+            if secondary && !options.clear {
+                preparation_warnings.push(
+                    match layers {
+                        music_tag_taglib::LayerPolicy::Sync => {
+                            "仅同步旧标签中已有的所选字段。ID3v1 无法表达的值保留原文。"
+                        }
+                        music_tag_taglib::LayerPolicy::Primary => {
+                            "仅编辑 ID3v2，APEv2 和 ID3v1 中可能保留不同的值。"
+                        }
+                        music_tag_taglib::LayerPolicy::RemoveLegacy => {
+                            "本次同时移除了 ID3v1 和 APEv2 旧层。"
+                        }
+                    }
+                    .into(),
+                );
+            }
+            if original.format.eq_ignore_ascii_case("tak")
+                && original.tag_formats.iter().any(|v| v == "ID3v1")
+                && !options.clear
+            {
+                preparation_warnings
+                    .push("此 TAK 同时含 ID3v1，普通修改保留尾标签，全部清空会一并移除。".into());
+            }
+            normalize_numeric_tags(&original.format, &mut updates, &mut preparation_warnings)?;
+            #[cfg(unix)]
+            let links = std::os::unix::fs::MetadataExt::nlink(&meta);
+            #[cfg(windows)]
+            let links = windows_file_information(&guard)?.links;
+            #[cfg(any(unix, windows))]
+            if links > 1 {
+                if options.intent.skip_hardlinks {
+                    return Err(Error::new(
+                        "hardlink_skipped",
+                        "按选项跳过具有多个硬链接的文件",
+                    ));
+                }
+                preparation_warnings.push(format!(
+                    "此文件有 {links} 个硬链接。替换式写入只更新当前路径，其它链接保留原内容。"
+                ));
+            }
+            if skip_lyrics {
+                preparation_warnings.push("已按本曲标题或文件名跳过伴奏歌词及其旁挂。".into());
+            }
             let prepared_pictures = if let Some(pictures) = pictures {
                 // Cover editors submit the entire collection when adding,
                 // removing or reordering one image. Preserve original bytes
@@ -595,12 +861,17 @@ fn save_with_context(
                     pictures
                         .iter()
                         .map(|picture| {
-                            if original
-                                .pictures
-                                .iter()
-                                .any(|existing| existing.data == picture.data)
+                            if options.intent.prepared
+                                || original
+                                    .pictures
+                                    .iter()
+                                    .any(|existing| existing.data == picture.data)
                             {
-                                Ok(picture.clone())
+                                let mut copy = picture.clone();
+                                if let Ok(mime) = crate::covers::actual_mime(&copy.data) {
+                                    copy.mime_type = mime.into();
+                                }
+                                Ok(copy)
                             } else {
                                 crate::covers::prepare_for_write(root, picture)
                             }
@@ -621,25 +892,50 @@ fn save_with_context(
                 paths: Vec::new(),
                 updates,
                 pictures: prepared_pictures,
+                intent: Default::default(),
                 clear: options.clear,
                 id3v2_version: options.id3v2_version,
                 keep_modified_time: options.keep_modified_time,
             };
             let temp = Temporary::copy(&path, sibling_temp(&path))?;
-            music_tag_taglib::write(
+            music_tag_taglib::write_with_layers(
                 &temp.0,
                 &file_options.updates,
                 file_options.pictures.as_deref(),
                 file_options.clear,
                 version,
+                layers,
             )
             .map_err(|e| Error::new("taglib", e))?;
             let check = read(&temp.0)?;
             verify_write(&original, &check, &file_options)?;
+            let automatic = online_exports.is_none()
+                && settings["save_sidecar_lyrics"] == true
+                && !file_options.clear
+                && (file_options.updates.contains_key("LYRICS") || automatic_retry.is_some())
+                && check
+                    .tags
+                    .get("LYRICS")
+                    .is_some_and(|lines| lines.iter().any(|s| !s.trim().is_empty()));
+            if automatic && let Some(planned) = &options.intent.automatic_targets {
+                let actual = crate::lyrics::sidecar_path(&path, &check.tags, &settings)?;
+                if planned.get(raw) != Some(&actual) {
+                    return Err(Error::new(
+                        "stale_preview",
+                        "实际歌词输出与预定路径不一致，请重新预览",
+                    ));
+                }
+            }
             fs::OpenOptions::new()
                 .write(true)
                 .open(&temp.0)?
                 .sync_all()?;
+            if stream_hashes(&temp.0)? != stream_hashes(&path)? {
+                return Err(Error::new(
+                    "verification",
+                    "保存副本的附加数据发生变化，原文件未被替换",
+                ));
+            }
             let saved_hash = store::file_hash(&temp.0)?;
             same_file_state(&path, &meta)?;
             if cancelled.load(Ordering::Relaxed) {
@@ -669,6 +965,7 @@ fn save_with_context(
                 &original,
                 backup.as_ref().map(|value| value.0.as_path()),
                 operation_id,
+                &saved_hash,
             )?;
             if let Err(error) = same_file_state(&path, &meta) {
                 let _ = store::remove(root, id);
@@ -704,43 +1001,29 @@ fn save_with_context(
             let mut warnings = preparation_warnings;
             // The audio is saved. Subsequent errors are warnings on a successful
             // item so the editor refreshes and never invites an accidental retry.
-            if keep_time {
-                if let Err(error) = filetime::set_file_mtime(
+            if keep_time
+                && let Err(error) = filetime::set_file_mtime(
                     &path,
                     filetime::FileTime::from_last_modification_time(&meta),
-                ) {
-                    warnings.push(format!("标签已保存，但恢复修改时间失败：{error}"));
-                }
+                )
+            {
+                warnings.push(format!("标签已保存，但恢复修改时间失败：{error}"));
             }
             if let Err(error) = store::set_fingerprint(root, id, &path, &saved_hash) {
+                history_pending = true;
                 warnings.push(format!(
                     "标签已保存，但撤销记录未完成，请保留备份目录：{error}"
                 ));
             }
-            if online_exports.is_none()
-                && settings["save_sidecar_lyrics"].as_bool().unwrap_or(false)
-                && (file_options.updates.contains_key("LYRICS") || file_options.clear)
-            {
-                let lyrics = check
-                    .tags
-                    .get("LYRICS")
-                    .map(|v| v.join("\n"))
-                    .unwrap_or_default();
-                let exported = (|| -> Result<()> {
-                    let target = crate::lyrics::sidecar_path(&path, &check.tags, &settings)?;
-                    ensure_no_pending_move(root, &target)?;
-                    if let Some(parent) = target.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    crate::lyrics::export(
-                        &target,
-                        &lyrics,
-                        settings["lyrics_encoding"].as_str().unwrap_or("utf-8"),
-                    )
-                })();
-                if let Err(error) = exported {
-                    warnings.push(format!("标签已保存，但歌词导出失败：{error}"));
-                }
+            if automatic {
+                export_automatic(
+                    root,
+                    &path,
+                    &check,
+                    &settings,
+                    &mut export_results,
+                    &mut warnings,
+                );
             }
             if let Some(exports) = online_exports {
                 // Audio has committed. Sidecar failures are explicit partial
@@ -749,6 +1032,7 @@ fn save_with_context(
                     root,
                     &path,
                     exports,
+                    &options.intent.output_versions,
                     &settings,
                     &mut export_results,
                     &mut warnings,
@@ -765,19 +1049,68 @@ fn save_with_context(
             }
             Ok(warnings)
         })();
+        let retry = if !history_pending
+            && export_results.iter().any(|e| e["status"] == "failed")
+            && !export_results.iter().any(|e| e["status"] == "uncertain")
+        {
+            let path = Path::new(raw);
+            let retry_version = preview_version(path).ok();
+            let retry_automatic = export_results
+                .iter()
+                .find(|e| e["automatic"] == true && e["status"] == "failed")
+                .and_then(|e| e["path"].as_str());
+            let remaining = online_exports.map(|rows| {
+                rows.iter()
+                    .filter(|e| {
+                        export_results
+                            .iter()
+                            .any(|i| i["field"] == e.field && i["status"] == "failed")
+                    })
+                    .collect::<Vec<_>>()
+            });
+            retry_version.as_ref().map(|version|json!({"path":raw,"source_version":version,"automatic_path":retry_automatic,"online_exports":remaining}))
+        } else {
+            None
+        };
         match outcome {
             Ok(warnings) => {
+                if export_results.iter().any(|v| v["status"] == "uncertain") {
+                    uncertain.push(json!({"path":raw,"code":"replace_partial","message":"旁挂文件的替换状态需确认，请检查目标与恢复副本","warnings":warnings,"tag_saved":tag_saved,"exports":export_results}));
+                    continue;
+                }
+                if history_pending {
+                    uncertain.push(json!({"path":raw,"code":"recovery_pending","message":"标签已写入，备份记录待确认","warnings":warnings,"tag_saved":true,"exports":export_results}));
+                    continue;
+                }
                 let partial = export_results.iter().any(|item: &Value| {
                     item["status"] == "failed" || item["status"] == "uncertain"
                 });
-                succeeded.push(json!({"path":raw,"warnings":warnings,"tag_saved":tag_saved,"exports":export_results,"partial":partial}));
+                if duplicate {
+                    skipped.push(json!({"path":raw,"status":"duplicate","code":"duplicate","message":"本批次已处理相同路径"}));
+                    continue;
+                }
+                let status = if partial {
+                    "partial"
+                } else if tag_saved || export_results.iter().any(|v| v["status"] == "written") {
+                    "written"
+                } else {
+                    "unchanged"
+                };
+                let revision = fs::File::open(raw)
+                    .ok()
+                    .and_then(|file| edit_revision(&file, &file.metadata().ok()?).ok());
+                succeeded.push(json!({"path":raw,"edit_revision":revision,"status":status,"warnings":warnings,"tag_saved":tag_saved,"exports":export_results,"partial":partial,"retry":retry}));
             }
             Err(error) => {
                 if error.code == "cancelled" {
+                    interrupted
+                        .push(json!({"path":raw,"code":"cancelled","phase":"before_commit"}));
                     break;
                 }
-                let value = json!({"path":raw,"code":error.code,"message":error.message,"exports":export_results});
-                if error.code == "replace_partial" {
+                let value = json!({"path":raw,"code":error.code,"message":error.message,"exports":export_results,"retry":retry});
+                if error.code == "hardlink_skipped" {
+                    skipped.push(value);
+                } else if error.code == "replace_partial" {
                     uncertain.push(value);
                 } else {
                     failed.push(value);
@@ -786,8 +1119,45 @@ fn save_with_context(
         }
     }
     Ok(
-        json!({"operation_id":operation_id,"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"cancelled":cancelled.load(Ordering::Relaxed)}),
+        json!({"operation_id":operation_id,"succeeded":succeeded,"skipped":skipped,"failed":failed,"uncertain":uncertain,"interrupted":interrupted,"cancelled":cancelled.load(Ordering::Relaxed)}),
     )
+}
+
+fn export_automatic(
+    root: &Path,
+    path: &Path,
+    audio: &AudioFile,
+    settings: &Value,
+    results: &mut Vec<Value>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(lines) = audio
+        .tags
+        .get("LYRICS")
+        .filter(|v| v.iter().any(|s| !s.trim().is_empty()))
+    else {
+        return;
+    };
+    let mut target = String::new();
+    let published = (|| -> Result<()> {
+        let output = crate::lyrics::sidecar_path(path, &audio.tags, settings)?;
+        target = display(&output);
+        let bytes = crate::lyrics::encode_for_export(
+            &lines.join("\n"),
+            settings["lyrics_encoding"].as_str().unwrap_or("utf-8"),
+        )?;
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        crate::exports::publish(root, &output, &bytes, false, false, None)
+    })();
+    results.push(match published{
+        Ok(())=>json!({"field":"LYRICS","path":target,"status":"written","automatic":true}),
+        Err(error)=>{
+            warnings.push(format!("外部歌词未写入：{}",error.message));
+            json!({"field":"LYRICS","path":target,"status":if error.code=="replace_partial"{"uncertain"}else{"failed"},"automatic":true,"code":error.code,"message":error.message})
+        }
+    });
 }
 
 /// Write each same-name sidecar by publishing a flushed sibling. A false
@@ -796,6 +1166,7 @@ fn export_online(
     root: &Path,
     audio: &Path,
     exports: &[crate::online_application::OnlineExport],
+    versions: &crate::exports::OutputVersions,
     settings: &Value,
     results: &mut Vec<Value>,
     warnings: &mut Vec<String>,
@@ -803,6 +1174,7 @@ fn export_online(
     let mut written = 0;
     let mut failures = 0;
     for export in exports {
+        let mut target_path = audio.with_extension("lrc");
         let result = (|| -> Result<(PathBuf, bool)> {
             let (target, bytes) = if export.field == "LYRICS" {
                 let bytes = crate::lyrics::encode_for_export(
@@ -821,28 +1193,35 @@ fn export_online(
                     .ok_or_else(|| Error::new("online_export", "封面图片格式不支持导出"))?;
                 (audio.with_extension(extension), picture.data)
             };
+            target_path.clone_from(&target);
             ensure_no_pending_move(root, &target)?;
-            if !export.overwrite && target.exists() {
+            if !export.overwrite
+                && let Ok(meta) = fs::symlink_metadata(&target)
+            {
+                if !meta.is_file() {
+                    return Err(Error::new(
+                        "destination_exists",
+                        "旁挂导出目标是目录或链接，已停止输出",
+                    ));
+                }
                 return Ok((target, false));
             }
-            let temporary_path = sibling_temp(&target);
-            use std::io::Write;
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary_path)?;
-            let temporary = Temporary(temporary_path);
-            output.write_all(&bytes)?;
-            output.sync_all()?;
-            drop(output);
-            if export.overwrite {
-                replace(&temporary.0, &target)?;
-            } else if let Err(error) = move_without_replace(&temporary.0, &target) {
-                if target.exists() {
-                    return Ok((target, false));
-                }
-                return Err(error);
+            if export.field == "LYRICS"
+                && export.text.as_deref().is_none_or(|v| v.trim().is_empty())
+            {
+                return Err(Error::new("empty_lyrics", "空歌词不能覆盖已有文件"));
             }
+            crate::exports::publish_checked(
+                root,
+                &target,
+                &bytes,
+                export.field == "COVER",
+                export.overwrite,
+                None,
+                versions
+                    .get(&store::normalized_key(&target))
+                    .map(String::as_str),
+            )?;
             Ok((target, true))
         })();
         match result {
@@ -866,7 +1245,7 @@ fn export_online(
                     "{} 外置文件导出失败：{}",
                     export.field, error.message
                 ));
-                results.push(json!({"field":export.field,"status":if error.code == "replace_partial" {"uncertain"} else {"failed"},"message":error.message}));
+                results.push(json!({"field":export.field,"path":display(&target_path),"code":error.code,"status":if error.code == "replace_partial" {"uncertain"} else {"failed"},"message":error.message}));
             }
         }
     }
@@ -879,6 +1258,54 @@ fn export_online(
             },
             warnings.join("；"),
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn normalize_numeric_tags(
+    format: &str,
+    updates: &mut BTreeMap<String, Option<Vec<String>>>,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    if !matches!(format.to_ascii_lowercase().as_str(), "mp4" | "m4a") {
+        return Ok(());
+    }
+    for key in ["TRACKNUMBER", "DISCNUMBER"] {
+        let Some(Some(values)) = updates.get_mut(key) else {
+            continue;
+        };
+        if values.is_empty() {
+            continue;
+        }
+        let invalid = || {
+            Error::new(
+                "format",
+                format!("MP4/M4A 的 {key} 仅接受一个数字或数字/总数，范围为 0–65535"),
+            )
+        };
+        if values.len() != 1 {
+            return Err(invalid());
+        }
+        let mut numbers = values[0]
+            .split('/')
+            .map(|s| s.trim().parse::<u16>().map_err(|_| invalid()));
+        let first = numbers.next().ok_or_else(invalid)??;
+        let total = numbers.next().transpose()?.unwrap_or(0);
+        if numbers.next().is_some() {
+            return Err(invalid());
+        }
+        let normalized = if total == 0 {
+            first.to_string()
+        } else {
+            format!("{first}/{total}")
+        };
+        if normalized != values[0] {
+            warnings.push(format!(
+                "MP4/M4A 使用数字保存 {key}，已将 {} 规范为 {normalized}。",
+                values[0]
+            ));
+            values[0] = normalized;
+        }
     }
     Ok(())
 }
@@ -1011,6 +1438,99 @@ fn verify_write(original: &AudioFile, after: &AudioFile, options: &SaveOptions) 
     Ok(())
 }
 
+pub(crate) fn verify_record(
+    root: &Path,
+    path: &Path,
+    record: &store::UndoRecord,
+) -> Result<(PathBuf, fs::File, fs::File)> {
+    let backup = store::safe_backup(root, &record.backup)?;
+    let guard = read_guard(path)?;
+    let meta = guard.metadata()?;
+    if meta.permissions().readonly() {
+        return Err(Error::new("readonly", "文件是只读的"));
+    }
+    let identity = file_identity(&guard)?;
+    if record.size != Some(meta.len())
+        || record.modified != Some(modified_stamp(&meta))
+        || record.identity.as_ref().is_some_and(|v| v != &identity)
+        || store::file_hash(path)? != record.fingerprint
+        || record.streams.as_ref().is_some_and(|v| {
+            stream_hashes(path)
+                .and_then(|s| Ok(serde_json::to_string(&s)?))
+                .as_ref()
+                .ok()
+                != Some(v)
+        })
+    {
+        return Err(Error::new(
+            "file_changed",
+            "保存后原文件、文件身份或附加数据已改变，无法安全撤销",
+        ));
+    }
+    let backup_guard = read_guard(&backup)?;
+    if store::file_hash(&backup)? != record.backup_fingerprint
+        || stream_hashes(&backup)? != stream_hashes(path)?
+    {
+        return Err(Error::new(
+            "backup_changed",
+            "备份文件或附加数据已改变，已中止撤销",
+        ));
+    }
+    Ok((backup, guard, backup_guard))
+}
+
+/// Only an authenticated-by-comparison return to the exact pre-save bytes
+/// can transfer earlier rename snapshots to the new file identity. Stop at
+/// the first unrelated rename or external replacement, even if names match.
+pub(crate) fn rebase_rename_chain(
+    tx: &rusqlite::Transaction<'_>,
+    path: &Path,
+    mut before: i64,
+    prior: &str,
+    mtime: i64,
+    hash: &str,
+    guard: &fs::File,
+) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let mut cursor = display(path);
+    let streams = stream_hashes(path)?;
+    let identity = file_identity(guard)?;
+    let meta = guard.metadata()?;
+    loop {
+        let entry: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id,rename_snapshot FROM batch_items WHERE path=?1 AND id<?2 AND restored=0
+             AND rename_snapshot IS NOT NULL ORDER BY id DESC LIMIT 1",
+                rusqlite::params![cursor, before],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, body)) = entry else { break };
+        let mut copies: Vec<MoveCopy> = serde_json::from_str(&body)?;
+        let Some(audio) = copies.first_mut() else {
+            break;
+        };
+        if audio.identity.as_deref() != Some(prior)
+            || audio.sha256 != hash
+            || audio.size != meta.len()
+            || audio.mtime != mtime
+            || audio.streams != streams
+            || display(&audio.target) != cursor
+        {
+            break;
+        }
+        audio.identity = Some(identity.clone());
+        audio.mtime = modified_stamp(&meta);
+        cursor = display(&audio.source);
+        before = id;
+        tx.execute(
+            "UPDATE batch_items SET rename_snapshot=?1 WHERE id=?2",
+            rusqlite::params![serde_json::to_string(&copies)?, id],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn undo(root: &Path, path: &Path) -> Result<Value> {
     undo_expected(root, path, None)
 }
@@ -1019,31 +1539,13 @@ fn undo_expected(root: &Path, path: &Path, history_id: Option<i64>) -> Result<Va
     let path = normalized(path)?;
     ensure_no_pending_move(root, &path)?;
     let record = store::undo_record(root, &display(&path), history_id)?;
-    let backup = store::safe_backup(root, &record.backup)?;
-    let meta = fs::metadata(&path)?;
-    if meta.permissions().readonly() {
-        return Err(Error::new("readonly", "文件是只读的"));
-    }
-    if record.size != Some(meta.len()) || record.modified != Some(modified_stamp(&meta)) {
-        return Err(Error::new(
-            "file_changed",
-            "文件在保存后已被修改，无法安全撤销，请从备份目录手动恢复",
-        ));
-    }
-    let guard = read_guard(&path)?;
-    if store::file_hash(&path)? != record.fingerprint {
-        return Err(Error::new(
-            "file_changed",
-            "文件在保存后已被其它程序修改，无法安全撤销",
-        ));
-    }
-    let backup_guard = read_guard(&backup)?;
-    if store::file_hash(&backup)? != record.backup_fingerprint {
-        return Err(Error::new("backup_changed", "备份文件已被修改，已中止撤销"));
-    }
+    let (backup, guard, backup_guard) = verify_record(root, &path, &record)?;
+    let meta = guard.metadata()?;
     let temp = Temporary::copy(&backup, sibling_temp(&path))?;
     let mut restored = read(&temp.0)?;
-    if store::file_hash(&temp.0)? != record.backup_fingerprint {
+    if store::file_hash(&temp.0)? != record.backup_fingerprint
+        || stream_hashes(&temp.0)? != stream_hashes(&backup)?
+    {
         return Err(Error::new(
             "backup_changed",
             "备份副本校验失败，原文件未被替换",
@@ -1112,12 +1614,6 @@ fn undo_expected(root: &Path, path: &Path, history_id: Option<i64>) -> Result<Va
     Ok(result)
 }
 
-#[derive(Deserialize)]
-pub struct RenameItem {
-    pub from: String,
-    pub to: String,
-}
-
 pub(crate) fn invalid_filename_char(c: char) -> bool {
     c.is_control() || c == '/' || (cfg!(windows) && r#"<>:"\|?*"#.contains(c))
 }
@@ -1150,10 +1646,10 @@ pub(crate) fn rename_preview_with_options(
     if pattern.trim().is_empty() {
         return Err(Error::new("pattern", "命名模板不能为空"));
     }
-    let token = regex::Regex::new(r"\{([a-zA-Z]+)(?::([^{}]*))?\}").unwrap();
+    let token = regex::Regex::new(r"\{([a-zA-Z_]+)(?::([^{}]*))?\}").unwrap();
+    let malformed = token.replace_all(pattern, "").contains(['{', '}']);
     let mut result = Vec::new();
     let mut targets = HashSet::new();
-    let mut sidecar_sources = HashSet::new();
     for raw in paths {
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::new("cancelled", "任务已取消"));
@@ -1161,6 +1657,10 @@ pub(crate) fn rename_preview_with_options(
         let _item = progress.item(raw);
         let item = (|| -> Result<Value> {
             let path = normalized(Path::new(raw))?;
+            if malformed {
+                return Err(Error::new("pattern", "命名模板含有未闭合或未知占位符"));
+            }
+            let version = preview_version(&path)?;
             let audio = read_summary(&path)?;
             let ext = path.extension().unwrap_or_default().to_string_lossy();
             let filename = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -1184,6 +1684,14 @@ pub(crate) fn rename_preview_with_options(
                     }
                     let key = match name.as_str() {
                         "title" => "TITLE",
+                        "first_artist" | "firstartist" => {
+                            return audio
+                                .tags
+                                .get("ARTIST")
+                                .and_then(|v| v.first())
+                                .cloned()
+                                .unwrap_or_default();
+                        }
                         "artist" => "ARTIST",
                         "album" => "ALBUM",
                         "albumartist" => "ALBUMARTIST",
@@ -1236,17 +1744,7 @@ pub(crate) fn rename_preview_with_options(
                 name.insert(0, '_');
             }
             let mut to = path.with_file_name(name);
-            let mut moves = rename_moves(&path, &to, include_sidecars);
-            if moves
-                .iter()
-                .skip(1)
-                .any(|(source, _)| sidecar_sources.contains(&store::normalized_key(source)))
-            {
-                return Err(Error::new(
-                    "rename_conflict",
-                    "多首歌曲关联到同一旁挂文件，请关闭同步旁挂或分批改名",
-                ));
-            }
+            let mut moves = rename_moves(&path, &to, include_sidecars)?;
             let mut conflict = rename_conflict(&moves, &targets);
             if conflict.is_some() && number_conflicts {
                 let initial = to.clone();
@@ -1265,24 +1763,18 @@ pub(crate) fn rename_preview_with_options(
                         break;
                     }
                     to = initial.with_file_name(numbered);
-                    moves = rename_moves(&path, &to, include_sidecars);
+                    moves = rename_moves(&path, &to, include_sidecars)?;
                     conflict = rename_conflict(&moves, &targets);
                     if conflict.is_none() {
                         break;
                     }
                 }
             }
-            let mut value = json!({"from":display(&path),"to":display(&to)});
+            let mut value = move_preview(&path, &to, include_sidecars, None, &version)?;
             if let Some(message) = conflict {
                 value["error"] = json!(message);
             } else {
                 targets.extend(moves.iter().map(|(_, to)| store::normalized_key(to)));
-                sidecar_sources.extend(
-                    moves
-                        .iter()
-                        .skip(1)
-                        .map(|(from, _)| store::normalized_key(from)),
-                );
             }
             Ok(value)
         })();
@@ -1292,19 +1784,8 @@ pub(crate) fn rename_preview_with_options(
             Err(e) => json!({"from":raw,"to":"","error":e.message}),
         });
     }
+    mark_collisions(&mut result);
     Ok(json!(result))
-}
-
-fn rename_moves(from: &Path, to: &Path, include_sidecars: bool) -> Vec<(PathBuf, PathBuf)> {
-    let mut moves = vec![(from.to_owned(), to.to_owned())];
-    for ext in sidecar_extensions().filter(|_| include_sidecars) {
-        let side = from.with_extension(ext);
-        let target = to.with_extension(ext);
-        if side != from && side != target && side.is_file() {
-            moves.push((side, target));
-        }
-    }
-    moves
 }
 
 fn rename_conflict(moves: &[(PathBuf, PathBuf)], targets: &HashSet<String>) -> Option<String> {
@@ -1351,6 +1832,7 @@ fn move_apply(
     organize: bool,
     include_sidecars: bool,
 ) -> Result<Value> {
+    RenameItem::check_selected(items, include_sidecars, organize)?;
     let operation_id = if organize {
         None
     } else {
@@ -1367,6 +1849,7 @@ fn move_apply(
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
     let mut uncertain = Vec::new();
+    let mut interrupted = Vec::new();
     for item in items {
         if cancelled.load(Ordering::Relaxed) {
             break;
@@ -1375,9 +1858,7 @@ fn move_apply(
         let result = (|| -> Result<Vec<String>> {
             let from = normalized(Path::new(&item.from))?;
             ensure_no_pending_move(root, &from)?;
-            if !from.is_file() {
-                return Err(Error::new("rename", "只能移动或重命名音频文件"));
-            }
+            validate_mutable_audio(&from)?;
             let requested = PathBuf::from(&item.to);
             if !requested.is_absolute() {
                 return Err(Error::new("rename", "重命名目标必须是绝对路径"));
@@ -1386,7 +1867,7 @@ fn move_apply(
                 .parent()
                 .ok_or_else(|| Error::new("rename", "目标目录缺失"))?;
             if organize {
-                fs::create_dir_all(requested_parent)?;
+                item.ensure_parent(requested_parent)?;
             }
             let parent = normalized(requested_parent)?;
             if !organize && Some(parent.as_path()) != from.parent() {
@@ -1421,7 +1902,7 @@ fn move_apply(
                 return Ok(Vec::new());
             }
             // Move associated sidecar files only when all targets are available.
-            let moves = rename_moves(&from, &to, include_sidecars);
+            let moves = rename_moves(&from, &to, include_sidecars)?;
             if let Some(message) = rename_conflict(&moves, &HashSet::new()) {
                 return Err(Error::new("exists", message));
             }
@@ -1430,23 +1911,27 @@ fn move_apply(
                 ensure_no_pending_move(root, target)?;
             }
             let outcome = if let Some(id) = &operation_id {
-                rename_transaction_with_history(root, &moves, RenameHistory::Record(id))
+                rename_transaction_with_history(root, &moves, RenameHistory::Record(id, item))
             } else {
-                rename_transaction(root, &moves)
+                rename_transaction_with_history(root, &moves, RenameHistory::Organize(item))
             };
             match outcome {
                 Err(error) if organize && error.code == "cross_volume" => {
-                    copy_move_transaction(root, &moves, cancelled)
+                    copy_move_transaction(root, &moves, item, cancelled)
                 }
                 result => result,
             }
         })();
         match result {
             Ok(warnings) => {
-                succeeded.push(json!({"path":item.to,"from":item.from,"warnings":warnings}))
+                succeeded.push(json!({"path":item.to,"from":item.from,"warnings":warnings,
+                    "status":if item.from==item.to {"unchanged"}else{"written"},
+                    "undo_supported":!organize,"sidecars":item.sidecar_receipts()}))
             }
             Err(e) => {
                 if e.code == "cancelled" {
+                    interrupted
+                        .push(json!({"path":item.from,"code":"cancelled","phase":"before_move"}));
                     break;
                 }
                 let value = json!({"path":item.from,"code":e.code,"message":e.message});
@@ -1458,7 +1943,7 @@ fn move_apply(
             }
         }
     }
-    let mut result = json!({"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"cancelled":cancelled.load(Ordering::Relaxed)});
+    let mut result = json!({"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"interrupted":interrupted,"cancelled":cancelled.load(Ordering::Relaxed)});
     if let Some(id) = operation_id {
         result["operation_id"] = json!(id);
     }
@@ -1653,6 +2138,7 @@ pub fn ensure_no_pending_move(root: &Path, path: &Path) -> Result<()> {
         }
     };
     let key = store::path_key(&display(&resolved));
+    store::ensure_settled(&store::connect(root)?, &key)?;
     for record in pending_moves(root)?.as_array().into_iter().flatten() {
         if let Some(error) = record["error"].as_str() {
             return Err(Error::new(
@@ -1723,18 +2209,30 @@ fn copy_without_replace(source: &Path, target: &Path) -> Result<()> {
         let mut file = options.open(target)?;
         let temp = Temporary(target.to_owned());
         std::io::copy(&mut source, &mut file)?;
+        #[cfg(target_os = "linux")]
+        linux_attributes::transfer(&source, &file)?;
         temp.retain();
         Ok(())
     }
+}
+
+// Clearing the read-only DOS attribute is needed only for a private verified copy.
+// On Unix this flag would also grant write access to group and other accounts.
+#[cfg(windows)]
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows DOS attribute only"
+)]
+fn allow_private_copy_update(path: &Path, mut permissions: fs::Permissions) -> std::io::Result<()> {
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions)
 }
 
 fn sync_copy(path: &Path, source: &fs::Metadata) -> Result<()> {
     let original = source.permissions();
     #[cfg(windows)]
     if original.readonly() {
-        let mut writable = original.clone();
-        writable.set_readonly(false);
-        fs::set_permissions(path, writable)?;
+        allow_private_copy_update(path, original.clone())?;
     }
     let sync = (|| -> Result<()> {
         filetime::set_file_mtime(
@@ -1751,7 +2249,7 @@ fn sync_copy(path: &Path, source: &fs::Metadata) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn stream_hashes(path: &Path) -> Result<BTreeMap<String, String>> {
+pub(crate) fn stream_hashes(path: &Path) -> Result<BTreeMap<String, String>> {
     use std::os::windows::ffi::OsStrExt;
     type Handle = *mut std::ffi::c_void;
     #[repr(C)]
@@ -1818,8 +2316,13 @@ fn stream_hashes(path: &Path) -> Result<BTreeMap<String, String>> {
     Ok(result)
 }
 
-#[cfg(not(windows))]
-fn stream_hashes(_: &Path) -> Result<BTreeMap<String, String>> {
+#[cfg(target_os = "linux")]
+pub(crate) fn stream_hashes(path: &Path) -> Result<BTreeMap<String, String>> {
+    linux_attributes::hashes(path)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn stream_hashes(_: &Path) -> Result<BTreeMap<String, String>> {
     Ok(BTreeMap::new())
 }
 
@@ -1868,9 +2371,7 @@ fn remove_verified_copy(path: &Path, copy: &MoveCopy) -> Result<()> {
     let permissions = guard.metadata()?.permissions();
     #[cfg(windows)]
     if permissions.readonly() {
-        let mut writable = permissions.clone();
-        writable.set_readonly(false);
-        fs::set_permissions(path, writable)?;
+        allow_private_copy_update(path, permissions.clone())?;
     }
     #[cfg(windows)]
     let removal = {
@@ -1949,10 +2450,10 @@ fn rollback_copy_move(error: Error, path: &Path, journal: &mut MoveJournal) -> E
             }
         }
     }
-    if failures.is_empty() {
-        if let Err(problem) = fs::remove_file(path) {
-            failures.push(format!("恢复记录清理失败：{problem}"));
-        }
+    if failures.is_empty()
+        && let Err(problem) = fs::remove_file(path)
+    {
+        failures.push(format!("恢复记录清理失败：{problem}"));
     }
     if failures.is_empty() {
         if error.code == "cancelled" {
@@ -1980,6 +2481,7 @@ fn rollback_copy_move(error: Error, path: &Path, journal: &mut MoveJournal) -> E
 fn copy_move_transaction(
     root: &Path,
     moves: &[(PathBuf, PathBuf)],
+    reviewed: &RenameItem,
     cancelled: &AtomicBool,
 ) -> Result<Vec<String>> {
     let mut copies = Vec::new();
@@ -2033,6 +2535,7 @@ fn copy_move_transaction(
         source_guards.push(Some(guard));
         copies.push(copy);
     }
+    reviewed.verify_sources(moves)?;
     let folder = root.join("move-recovery");
     fs::create_dir_all(&folder)?;
     let journal_path = folder.join(format!("{}.json", unique_id()));
@@ -2067,10 +2570,12 @@ fn copy_move_transaction(
         }
         journal.phase = "hiding_sources".into();
         persist_move_journal(&journal_path, &journal)?;
-        for index in 0..journal.files.len() {
+        for (index, source_guard) in source_guards.iter_mut().enumerate() {
             let copy = &journal.files[index];
             // A same-volume rename preserves the original as the rollback copy.
-            let guard = source_guards[index].take().unwrap();
+            let guard = source_guard
+                .take()
+                .ok_or_else(|| Error::new("rename", "移动文件锁已失效"))?;
             let meta = guard.metadata()?;
             same_file_state(&copy.source, &meta)?;
             drop(guard);
@@ -2154,13 +2659,13 @@ fn copy_move_transaction(
             ));
         }
     }
-    if warnings.is_empty() {
-        if let Err(error) = fs::remove_file(&journal_path) {
-            warnings.push(format!(
-                "文件已移动，但恢复记录清理失败：{}：{error}",
-                display(&journal_path)
-            ));
-        }
+    if warnings.is_empty()
+        && let Err(error) = fs::remove_file(&journal_path)
+    {
+        warnings.push(format!(
+            "文件已移动，但恢复记录清理失败：{}：{error}",
+            display(&journal_path)
+        ));
     }
     if !warnings.is_empty() {
         journal.phase = "cleanup_pending".into();
@@ -2215,29 +2720,57 @@ pub(crate) fn windows_file_information(file: &fs::File) -> Result<WindowsFileInf
     Ok(information)
 }
 
-pub(crate) fn preview_version(path: &Path) -> Result<String> {
-    let file = fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    version_for_file(&file, &metadata)
-}
-
-fn version_for_file(file: &fs::File, metadata: &fs::Metadata) -> Result<String> {
+// Lightweight identity for long-lived list selections. The approved preview still
+// uses a complete content digest so it also detects changes with restored times.
+pub(crate) fn edit_revision(file: &fs::File, meta: &fs::Metadata) -> Result<String> {
     Ok(format!(
         "{}-{}-{}",
         file_identity(file)?,
-        metadata.len(),
-        modified_stamp(metadata)
+        meta.len(),
+        modified_stamp(meta)
     ))
 }
 
-fn file_identity(file: &fs::File) -> Result<String> {
+pub(crate) fn preview_version(path: &Path) -> Result<String> {
+    let file = read_guard(path)?;
+    let metadata = file.metadata()?;
+    let version = version_for_file(&file, &metadata)?;
+    same_file_state(path, &metadata)?;
+    Ok(version)
+}
+
+fn version_for_file(file: &fs::File, metadata: &fs::Metadata) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Seek, SeekFrom};
+    if !metadata.is_file() {
+        return Err(Error::new("argument", "请选择普通文件"));
+    }
+    let mut reader = file;
+    let pos = reader.stream_position()?;
+    reader.rewind()?;
+    let mut hash = Sha256::new();
+    let copied = std::io::copy(&mut reader, &mut hash);
+    reader.seek(SeekFrom::Start(pos))?;
+    if copied? != metadata.len() {
+        return Err(Error::new("file_changed", "文件在读取时已改变"));
+    }
+    Ok(format!(
+        "{}-{}-{}-{:x}",
+        file_identity(file)?,
+        metadata.len(),
+        modified_stamp(metadata),
+        hash.finalize()
+    ))
+}
+
+pub(crate) fn file_identity(file: &fs::File) -> Result<String> {
     #[cfg(windows)]
     {
         let information = windows_file_information(file)?;
-        return Ok(format!(
+        Ok(format!(
             "{:08x}-{:08x}{:08x}",
             information.volume, information.index_high, information.index_low
-        ));
+        ))
     }
     #[cfg(unix)]
     {
@@ -2313,17 +2846,62 @@ fn verified_rename_file(path: &Path, snapshot: &MoveCopy) -> Result<fs::File> {
 /// rename. The ledger deliberately protects both names even if a crash happens
 /// between MoveFileEx and persisting its completed flag. No startup auto-delete
 /// or speculative rollback is performed.
+#[cfg(test)]
 fn rename_transaction(root: &Path, moves: &[(PathBuf, PathBuf)]) -> Result<Vec<String>> {
     rename_transaction_with_history(root, moves, RenameHistory::None)
 }
 
 enum RenameHistory<'a> {
+    #[cfg(test)]
     None,
-    Record(&'a str),
+    Record(&'a str, &'a RenameItem),
+    Organize(&'a RenameItem),
     Undo {
         item_id: i64,
         snapshots: &'a [MoveCopy],
     },
+}
+
+fn verify_rename_undo(moves: &[MoveCopy], snapshots: &[MoveCopy]) -> Result<()> {
+    if moves.len() != snapshots.len() {
+        return Err(Error::new("invalid_operation", "改名恢复清单不完整"));
+    }
+    for (copy, original) in moves.iter().zip(snapshots) {
+        let metadata = fs::symlink_metadata(&copy.source)?;
+        if metadata.permissions().readonly() {
+            return Err(Error::new(
+                "readonly",
+                format!("文件是只读的：{}", display(&copy.source)),
+            ));
+        }
+        if !metadata.file_type().is_file()
+            || copy.source != original.target
+            || copy.target != original.source
+            || copy.identity != original.identity
+            || copy.size != original.size
+            || copy.mtime != original.mtime
+            || store::file_hash(&copy.source)? != original.sha256
+            || stream_hashes(&copy.source)? != original.streams
+        {
+            return Err(Error::new(
+                "file_changed",
+                format!("文件在改名后已被替换或修改：{}", display(&copy.source)),
+            ));
+        }
+        if store::normalized_key(&copy.source) != store::normalized_key(&copy.target) {
+            match copy.target.symlink_metadata() {
+                Ok(_) => {
+                    return Err(Error::new(
+                        "exists",
+                        format!("原路径已被占用：{}", display(&copy.target)),
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn rename_transaction_with_history(
@@ -2333,8 +2911,14 @@ fn rename_transaction_with_history(
 ) -> Result<Vec<String>> {
     let (mut journal, mut source_guards) = prepare_rename_journal(moves)?;
     let snapshot = match &history {
+        #[cfg(test)]
         RenameHistory::None => None,
-        RenameHistory::Record(_) => {
+        RenameHistory::Organize(item) => {
+            item.verify_sources(moves)?;
+            None
+        }
+        RenameHistory::Record(_, item) => {
+            item.verify_sources(moves)?;
             for copy in &mut journal.files {
                 let metadata = fs::symlink_metadata(&copy.source)?;
                 if !metadata.file_type().is_file() {
@@ -2352,37 +2936,7 @@ fn rename_transaction_with_history(
             Some(serde_json::to_string(&journal.files)?)
         }
         RenameHistory::Undo { snapshots, .. } => {
-            for (copy, original) in journal.files.iter().zip(snapshots.iter()) {
-                let metadata = fs::symlink_metadata(&copy.source)?;
-                if metadata.permissions().readonly() {
-                    return Err(Error::new(
-                        "readonly",
-                        format!("文件是只读的：{}", display(&copy.source)),
-                    ));
-                }
-                if !metadata.file_type().is_file()
-                    || copy.identity != original.identity
-                    || copy.size != original.size
-                    || copy.mtime != original.mtime
-                    || store::file_hash(&copy.source)? != original.sha256
-                    || stream_hashes(&copy.source)? != original.streams
-                {
-                    return Err(Error::new(
-                        "file_changed",
-                        format!("文件在改名后已被替换或修改：{}", display(&copy.source)),
-                    ));
-                }
-                // Detect any remaining name, including a dangling symbolic
-                // link. A case-only rename on Windows addresses the same name.
-                if store::normalized_key(&copy.source) != store::normalized_key(&copy.target)
-                    && copy.target.symlink_metadata().is_ok()
-                {
-                    return Err(Error::new(
-                        "exists",
-                        format!("原路径已被占用：{}", display(&copy.target)),
-                    ));
-                }
-            }
+            verify_rename_undo(&journal.files, snapshots)?;
             None
         }
     };
@@ -2404,8 +2958,10 @@ fn rename_transaction_with_history(
             ],
         )?;
         match history {
+            #[cfg(test)]
             RenameHistory::None => {}
-            RenameHistory::Record(operation_id) => store::record_batch_rename(
+            RenameHistory::Organize(_) => {}
+            RenameHistory::Record(operation_id, _) => store::record_batch_rename(
                 &transaction,
                 operation_id,
                 &display(&moves[0].1),
@@ -2417,10 +2973,10 @@ fn rename_transaction_with_history(
         }
         journal.phase = "renaming".into();
         persist_move_journal(&journal_path, &journal)?;
-        for index in 0..moves.len() {
+        for (index, source_guard) in source_guards.iter_mut().enumerate() {
             let copy = &journal.files[index];
             // Deny concurrent writers until this exact source is renamed.
-            let guard = source_guards[index]
+            let guard = source_guard
                 .take()
                 .ok_or_else(|| Error::new("rename", "移动文件锁已失效"))?;
             same_file_state(&copy.source, &guard.metadata()?)?;
@@ -2490,10 +3046,10 @@ fn rollback_rename(error: Error, journal_path: &Path, journal: &mut MoveJournal)
             )),
         }
     }
-    if failures.is_empty() {
-        if let Err(problem) = fs::remove_file(journal_path) {
-            failures.push(format!("恢复记录清理失败：{problem}"));
-        }
+    if failures.is_empty()
+        && let Err(problem) = fs::remove_file(journal_path)
+    {
+        failures.push(format!("恢复记录清理失败：{problem}"));
     }
     if failures.is_empty() {
         // Preserve cross_volume only when nothing moved and no ledger remains,
@@ -2549,6 +3105,7 @@ mod safety_regression_tests {
             paths: vec![],
             updates: BTreeMap::new(),
             pictures: Some(vec![expected.clone()]),
+            intent: Default::default(),
             clear: false,
             id3v2_version: None,
             keep_modified_time: None,
@@ -2671,7 +3228,7 @@ mod safety_regression_tests {
         );
     }
 
-    fn test_wav(path: &Path) {
+    pub(super) fn test_wav(path: &Path) {
         let mut bytes = b"RIFF".to_vec();
         bytes.extend(36u32.to_le_bytes());
         bytes.extend(b"WAVEfmt ");
@@ -2688,6 +3245,7 @@ mod safety_regression_tests {
     }
 
     #[test]
+    #[ignore = "Requires the built native TagLib bridge"]
     fn batch_rename_undo_restores_safe_files_and_their_original_sidecars() {
         let root = root();
         fs::create_dir_all(root.join("cache")).unwrap();
@@ -2698,14 +3256,15 @@ mod safety_regression_tests {
             .zip(&targets)
             .enumerate()
             .map(|(index, (source, target))| {
-                fs::write(source, [index as u8]).unwrap();
+                test_wav(source);
+                let mut bytes = fs::read(source).unwrap();
+                bytes[24..28].copy_from_slice(&(8000 + index as u32).to_le_bytes());
+                fs::write(source, bytes).unwrap();
                 fs::write(source.with_extension("lrc"), [index as u8]).unwrap();
-                RenameItem {
-                    from: display(source),
-                    to: display(target),
-                }
+                RenameItem::fixture(source, target)
             })
             .collect();
+        let original = files.each_ref().map(|f| fs::read(f).unwrap());
         let cancelled = AtomicBool::new(false);
         let result = rename_apply(&root, &items, &cancelled).unwrap();
         let id = result["operation_id"].as_str().unwrap();
@@ -2732,8 +3291,8 @@ mod safety_regression_tests {
             fs::read(files[0].with_extension("lrc")).unwrap(),
             b"external sidecar"
         );
-        assert_eq!(fs::read(&targets[0]).unwrap(), [0]);
-        assert_eq!(fs::read(&files[1]).unwrap(), [1]);
+        assert_eq!(fs::read(&targets[0]).unwrap(), original[0]);
+        assert_eq!(fs::read(&files[1]).unwrap(), original[1]);
         assert_eq!(fs::read(files[1].with_extension("lrc")).unwrap(), [1]);
         let repeated = undo_batch(&root, id, &cancelled).unwrap();
         assert_eq!(
@@ -2758,6 +3317,7 @@ mod safety_regression_tests {
             paths: files.iter().map(|file| display(file)).collect(),
             updates: BTreeMap::from([("TITLE".into(), Some(vec!["batch".into()]))]),
             pictures: None,
+            intent: Default::default(),
             clear: false,
             id3v2_version: None,
             keep_modified_time: None,
@@ -2812,11 +3372,13 @@ mod safety_regression_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "Requires the built native TagLib bridge"]
     fn linux_temp_and_rename_preserve_existing_destinations() {
         let root = root();
         let source = root.join("Music.wav");
         let other = root.join("music.wav");
-        fs::write(&source, b"track 1").unwrap();
+        test_wav(&source);
+        let original = fs::read(&source).unwrap();
         fs::write(&other, b"track 2").unwrap();
         assert!(Temporary::copy(&source, other.clone()).is_err());
         assert!(move_without_replace(&source, &other).is_err());
@@ -2826,15 +3388,12 @@ mod safety_regression_tests {
         let target = root.join(r"Live: Artist\Title.wav");
         let result = rename_apply(
             &root,
-            &[RenameItem {
-                from: display(&source),
-                to: display(&target),
-            }],
+            &[RenameItem::fixture(&source, &target)],
             &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(result["failed"], json!([]), "{result}");
-        assert_eq!(fs::read(&target).unwrap(), b"track 1");
+        assert_eq!(fs::read(&target).unwrap(), original);
         assert_eq!(history_path(&root, first), display(&target));
         assert_eq!(history_path(&root, second), display(&other));
         assert_ne!(
@@ -2864,6 +3423,7 @@ mod safety_regression_tests {
             paths: paths.iter().map(|path| display(path)).collect(),
             updates: BTreeMap::from([("TITLE".into(), Some(vec!["新标题".into()]))]),
             pictures: None,
+            intent: Default::default(),
             clear: false,
             id3v2_version: None,
             keep_modified_time: None,
@@ -2915,6 +3475,7 @@ mod safety_regression_tests {
             paths: vec![display(&file)],
             updates: BTreeMap::new(),
             pictures: None,
+            intent: Default::default(),
             clear: false,
             id3v2_version: None,
             keep_modified_time: None,
@@ -2968,28 +3529,27 @@ mod safety_regression_tests {
     }
 
     #[test]
+    #[ignore = "Requires the built native TagLib bridge"]
     fn same_volume_rename_moves_all_export_formats_and_commits_history() {
         let root = root();
         let source = root.join("before.wav");
         let target = root.join("after.wav");
-        fs::write(&source, b"generated fixture audio").unwrap();
+        test_wav(&source);
+        let original = fs::read(&source).unwrap();
         for extension in sidecar_extensions() {
             fs::write(source.with_extension(extension), extension).unwrap();
         }
         let id = record_path(&root, &source);
         let result = rename_apply(
             &root,
-            &[RenameItem {
-                from: display(&source),
-                to: display(&target),
-            }],
+            &[RenameItem::fixture(&source, &target)],
             &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(result["failed"], json!([]));
         assert_eq!(result["uncertain"], json!([]));
         assert!(!source.exists());
-        assert_eq!(fs::read(&target).unwrap(), b"generated fixture audio");
+        assert_eq!(fs::read(&target).unwrap(), original);
         for extension in sidecar_extensions() {
             assert!(!source.with_extension(extension).exists());
             assert_eq!(
@@ -3325,7 +3885,7 @@ mod safety_regression_tests {
         music_tag_taglib::write(
             &file,
             &BTreeMap::from([("TITLE".into(), Some(vec!["new external title".into()]))]),
-            Some(&[original_picture.clone()]),
+            Some(std::slice::from_ref(&original_picture)),
             false,
             4,
         )
@@ -3343,6 +3903,7 @@ mod safety_regression_tests {
                 data: vec![4, 5, 6],
                 ..original_picture.clone()
             }]),
+            intent: Default::default(),
             clear: false,
             id3v2_version: Some(4),
             keep_modified_time: None,
@@ -3362,6 +3923,7 @@ mod safety_regression_tests {
             paths: vec![display(&file)],
             updates: BTreeMap::from([("TITLE".into(), Some(vec!["stale again".into()]))]),
             pictures: None,
+            intent: Default::default(),
             clear: false,
             id3v2_version: Some(4),
             keep_modified_time: None,

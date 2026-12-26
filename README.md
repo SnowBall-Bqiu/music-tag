@@ -8,15 +8,15 @@ Rust 负责音频标签、在线资料、文件操作、备份、历史及设置
 
 ## CLI 与 Agent
 
-桌面和 CLI 共用逐曲歌词与封面处理、改名和整批撤销、TAK 读写清空、MP3 原始字节修复及公开曲目 ID 关联。使用 `batch preview` 生成逐曲方案，核对后把选中行交给 `batch apply`。用 `batch history` 查找保存或改名记录，再用 `batch undo ID` 恢复安全项。发生冲突时保留外部改动，解决冲突后可用原 ID 重试。
+桌面和 CLI 共用逐曲歌词与封面处理、改名和整批撤销、TAK 读写清空、MP3 原始字节修复及公开曲目 ID 关联。使用 `batch preview` 生成逐曲方案，核对后把选中行交给 `batch apply`。用 `batch history` 查找保存或改名记录，`batch check ID` 按需核验音频、备份和旁挂，再用 `batch undo ID` 恢复安全项。发生冲突时保留外部改动，解决冲突后可用原 ID 重试。
 
-桌面列表中按 F2 修改单曲文件名，回车提交，Esc 取消。改名同步歌词和图片的开关与批量命名共用。使用 [统一验收记录](docs/riffden-unified-acceptance.md) 查阅各入口和已验证范围。
+桌面列表中按 F2 修改单曲文件名，回车提交，Esc 取消。改名同步歌词和图片的开关与批量命名共用。使用 [2026 年 12 月修复与统一验收记录](docs/riffden-fixes-2026-12-27.md) 查阅逐项证据。[能力表](docs/capabilities.md)随 CLI 目录生成。
 
 ### Linux x64
 
-在支持 Linux 容器的 Docker Desktop 中执行 `./scripts/build-linux.ps1`。脚本从项目中读取源码和依赖，构建并测试 Linux x86_64 独立 CLI，输出 `dist/MusicTag-Linux-x64/`、`.tar.gz` 发行包及 SHA-256 校验文件。发布到 Linux 时使用压缩包以保留执行权限。具体要求见 [Linux 使用说明](scripts/linux-usage.md)。
+在支持 Linux 容器的 Docker Desktop 中执行 `./scripts/build-linux.ps1`。脚本从项目中读取源码和依赖，构建并测试 Linux x86_64 独立 CLI，在 `dist/releases/Riffden-版本-linux-x64-时间/` 生成 `MusicTag-Linux-x64/`、`.tar.gz` 以及 SHA-256 校验文件。发布到 Linux 时使用压缩包以保留执行权限。具体要求见 [Linux 使用说明](scripts/linux-usage.md)。
 
-Linux 使用显式文件路径，支持扫描、标签和歌词读写、匹配、重命名、归档、备份撤销与任务控制。`schema` 的 `available` 标明当前平台能力。桌面选区和播放器、回收站及 NLS 简繁转换仅在 Windows 提供。
+Linux 使用显式文件路径，支持扫描、标签和歌词读写、匹配、重命名、归档、备份撤销与任务控制。`schema` 的 `available` 标明当前平台能力。桌面选区、播放器和回收站仅在 Windows 提供。标签、文件名及译文的简繁转换在两端共用 OpenCC。
 
 ### Windows x64
 
@@ -46,6 +46,15 @@ Linux 使用显式文件路径，支持扫描、标签和歌词读写、匹配�
 
 在线资料和自动匹配的配置弹窗会随可用窗口宽度调整字段表及来源选项排列；内容超出可用高度时可在弹窗内滚动。缩小窗口时仍可查看全部字段、写入方式、覆盖选项和八个来源，不必依靠横向拖动查看被裁掉的内容。
 
+## 保存、恢复与升级
+
+- `tags preview` 显示规范化后的字段、容器限制和旁挂文件动作。给 `tags set` 传回相同请求和 `--preview-id`，可阻止确认后已经变化的保存。标签批处理、改名和归档须直接提交预览中的完整成功行。
+- `tags clear 文件 --tag TITLE` 只删除标题。`tags clear 文件 --clear-all` 删除全部内嵌标签和封面。为兼容旧脚本，不带字段的 `tags clear 文件` 也会全清。两种操作都保留已有的外置文件。
+- 直接导出只接受歌词或实际图片格式相符的后缀。默认保护已有文件。仅在确认覆盖时传 `--overwrite`。自动导出遇到同名文件会报告冲突。标签成功而导出失败时，可用回执里的 `retry` 只重试输出。
+- `files pending` 列出未完成的移动、保存或撤销。保留所有恢复副本。核对写入记录后可用 `files confirm` 对应的历史 ID 和当前版本修复记录，操作不会改写音频。`batch history` 可以分页。`batch cleanup` 默认预览已结束且无法再撤销的旧批次。
+- `migration preview 旧版目录` 会列出旧设置和历史的导入计划。核对后用 `migration import 旧版目录 --preview-id ID`。已明确设置的值优先，包括显式选择的默认值。
+- Last.fm 密钥与普通设置分开保存。Windows 使用当前用户的 DPAPI，Linux 使用用户私有目录。移动数据目录或更换账户后须重新配置密钥。请勿分发用过的数据目录或旧设置副本。
+
 ## 播放器复核
 
 1. 在“批量自动匹配”中生成匹配预览后，点击每首歌曲右侧的“复核”，或右键该条目选择“播放器复核…”。窗口展示本地封面或已准备的候选封面、全部标签的本地原值与待暂存值，以及本次配置准备的歌词。封面、标签和歌词输出仍遵循本次匹配的字段策略；开启多来源组合时，复核预览沿用同一选择。
@@ -62,7 +71,7 @@ Linux 使用显式文件路径，支持扫描、标签和歌词读写、匹配�
 
 旧版常用批量功能、来源与具体迁移状态见 [界面迁移清单](apps/MusicTag.WinUI/MIGRATION_STATUS.md)。在线平台返回错误时单独报告，不能将“适配代码已迁移”理解为第三方服务可用性保证。Last.fm 需要用户自己的 API key；VGMdb 沿用旧版第三方解析服务。尚未支持的音频格式会明确拒绝。
 
-来源组合可分别设置标题、艺术家、专辑、日期、音轨、歌词和封面的来源优先级，按“补空”或“覆盖”生成预览并显示每个字段的来源。手动选定候选可作为歌曲身份锚点；不同曲名、艺术家或无法确认的发行版本会隔离。批量匹配默认沿用已选资料，仅明确勾选多来源组合时扩展其它来源查询。MP4 / M4A 可按真实视频轨过滤，无法确定时保留文件。
+来源组合可分别设置标题、艺术家、专辑、日期、音轨、碟号、流派、备注、歌词和封面的来源优先级，按“补空”或“覆盖”生成预览并显示每个字段的来源。手动选定候选可作为歌曲身份锚点；不同曲名、艺术家或无法确认的发行版本会隔离。批量匹配默认沿用已选资料，仅明确勾选多来源组合时扩展其它来源查询。MP4 / M4A 可按真实视频轨过滤，无法确定时保留文件。
 
 目录整理支持跨卷复制校验及同名歌词、图片同步，包含 JPG、PNG、GIF、WebP、BMP 封面旁挂。同卷重命名和目录整理也会在移动前写入 `move-recovery/` 恢复记录；预提交失败会尝试回退，需要人工核对时保留文件和记录，并在界面显示相关路径。恢复记录没有确认前，不应删除源恢复副本。任务进度按实际处理项目报告，未知总量保持忙碌指示；任务栏使用系统的 [ITaskbarList3](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-itaskbarlist3-setprogressvalue) 同步进度。
 
@@ -70,13 +79,13 @@ Linux 使用显式文件路径，支持扫描、标签和歌词读写、匹配�
 
 MP4 / M4A 封面只能保存图片内容，不能保存封面类型和描述；提交这两项信息时会在保存结果中明确提示。其它支持这些信息的格式会在替换原件前一并校验。
 
-Windows x64 构建需要 .NET 10 SDK、Rust MSVC 工具链、Visual Studio C++ Build Tools、Windows SDK 和 CMake。首次构建下载并校验 TagLib / zlib 源码：
+Windows x64 构建需要 .NET 10 SDK、Rust MSVC 工具链、Visual Studio C++ Build Tools、Windows SDK 和 CMake。首次构建会下载并校验 TagLib 和 zlib 源码。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Configuration Debug
 ```
 
-构建不自动运行测试。完整便携输出在 `dist/MusicTag/`；启动 `MusicTag.WinUI.exe`。源码工程中的 `.build` 和 `bin` 是开发产物，发布时使用整个便携目录。
+构建与验收分开运行。Windows 每次使用 `dist/releases/Riffden-版本-win-x64-配置-时间/` 独立目录，可用 `-PackageDirectory` 指定新的或空的输出目录。只分发脚本检查后生成的同名 `.zip` 和 `.zip.sha256`。解压后运行 `MusicTag.WinUI.exe`。不要重新压缩运行过的便携目录，其中可能含设置、密钥、数据库和音频备份。升级时关闭旧版，完整备份原目录，在单独目录解压新版，再将旧版设置、数据库、备份和待恢复记录一起迁入，保留原目录直到确认恢复功能正常。
 
 发布目录必须包含 `App.xbf`、`MainWindow.xbf`、`MatchReviewWindow.xbf` 和 `MusicTag.WinUI.pri`，它们是主界面和播放器所需的编译资源。项目已显式将 WinUI 生成资源纳入 `dotnet publish`，构建脚本会检查四个文件非空，避免出现编译成功但发布程序启动即退出的情况。
 

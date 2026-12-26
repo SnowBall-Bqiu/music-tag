@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Instance {
     pub(super) instance: String,
     pid: u32,
@@ -36,7 +36,10 @@ mod win {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::sync::atomic::Ordering;
-    use std::time::Duration;
+    use std::{
+        sync::{Arc, atomic::AtomicU8, mpsc},
+        time::{Duration, Instant},
+    };
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, STILL_ACTIVE};
     use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
@@ -47,15 +50,16 @@ mod win {
     const LIMIT: usize = 256 * 1024 * 1024;
 
     fn live(instance: &Instance) -> bool {
-        let mut session = 0;
+        let mut local_session = 0;
+        let mut target_session = 0;
         let mut exit_code = 0;
         // Only consider processes in our Windows login session. A desktop
         // crash may leave its registration behind in the portable directory.
         unsafe {
-            if ProcessIdToSessionId(std::process::id(), &mut session) == 0
-                || session != instance.session
-                || ProcessIdToSessionId(instance.pid, &mut session) == 0
-                || session != instance.session
+            if ProcessIdToSessionId(std::process::id(), &mut local_session) == 0
+                || local_session != instance.session
+                || ProcessIdToSessionId(instance.pid, &mut target_session) == 0
+                || target_session != local_session
             {
                 return false;
             }
@@ -136,7 +140,17 @@ mod win {
         ))
     }
 
-    fn exchange(instance: &Instance, message: Value) -> Result<Value> {
+    enum Event {
+        Progress(Value),
+        Response(Result<Value>),
+        CancelAck(bool),
+    }
+    fn exchange(
+        instance: &Instance,
+        message: Value,
+        gate: &AtomicU8,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<Value> {
         let mut pipe = connect(instance)?;
         let request = serde_json::to_vec(&message)?;
         if request.len() > LIMIT {
@@ -145,6 +159,9 @@ mod win {
         // Once submitted, a transport error cannot distinguish a completed
         // write from a lost response. Never retry it as a headless command.
         let unknown = |e: std::io::Error| Error::new("outcome_unknown", e.to_string());
+        // Prevent a connect/timeout race from submitting a request later.
+        gate.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::new("cancelled", "Request expired before submission"))?;
         pipe.write_all(&(request.len() as u32).to_le_bytes())
             .map_err(unknown)?;
         pipe.write_all(&request).map_err(unknown)?;
@@ -163,7 +180,9 @@ mod win {
             let frame: Value = serde_json::from_slice(&bytes)
                 .map_err(|e| Error::new("outcome_unknown", e.to_string()))?;
             if let Some(progress) = frame.get("progress") {
-                eprintln!("{progress}");
+                if events.send(Event::Progress(progress.clone())).is_err() {
+                    return Err(Error::new("outcome_unknown", "Caller disconnected"));
+                }
             } else {
                 return Ok(frame);
             }
@@ -176,30 +195,91 @@ mod win {
         command: &str,
         args: &Value,
     ) -> Result<Value> {
-        let request = json!({"protocol":1,"command":command,"args":args,"request_id":opt.request,"task_id":opt.task,"progress":opt.progress});
-        std::thread::scope(|scope| {
-            let (send, recv) = std::sync::mpsc::channel();
-            scope.spawn(move || {
-                let _ = send.send(exchange(instance, request));
-            });
-            let mut sent = false;
-            loop {
-                match recv.recv_timeout(Duration::from_millis(100)) {
-                    Ok(response) => return response,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err(Error::new("outcome_unknown", "Connection interrupted"));
+        let request = json!({"protocol":1,"command":command,"args":args,"request_id":opt.request,"task_id":opt.task,"progress":true});
+        // Do not join blocking pipe operations on the CLI return path. The
+        // process owns both handles and exits after printing a single receipt.
+        let (send, recv) = mpsc::channel();
+        let gate = Arc::new(AtomicU8::new(0));
+        let (target, submit, tx) = (instance.clone(), gate.clone(), send.clone());
+        std::thread::spawn(move || {
+            let result = exchange(&target, request, &submit, &tx);
+            let _ = tx.send(Event::Response(result));
+        });
+        let idle = Duration::from_millis(if command == "task_cancel" {
+            opt.cancel_wait_ms
+        } else {
+            opt.desktop_idle_ms
+        });
+        let mut deadline = Instant::now() + idle;
+        let mut last = None;
+        let mut stopping = false;
+        let mut acknowledged = false;
+        loop {
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(100));
+            match recv.recv_timeout(wait) {
+                Ok(Event::Response(result)) => return result,
+                Ok(Event::Progress(v)) => {
+                    if last.as_ref() != Some(&v) {
+                        if !stopping {
+                            deadline = Instant::now() + idle;
+                        }
+                        if opt.progress {
+                            eprintln!("{v}");
+                        }
+                        last = Some(v);
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                if !sent && INTERRUPTED.load(Ordering::Relaxed) {
-                    sent = true;
-                    let _ = exchange(
-                        instance,
-                        json!({"protocol":1,"command":"task_cancel","task_id":opt.task,
-                        "request_id":music_tag_core::unique_id(),"args":{"request_id":opt.request}}),
-                    );
+                Ok(Event::CancelAck(ok)) => acknowledged = ok,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(Error::new("outcome_unknown", "Connection interrupted"));
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
             }
-        })
+            let expired = Instant::now() >= deadline;
+            if !stopping && (INTERRUPTED.load(Ordering::Relaxed) || expired) {
+                if gate
+                    .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Err(Error::new(
+                        if expired {
+                            "desktop_unavailable"
+                        } else {
+                            "cancelled"
+                        },
+                        "Request stopped before submission",
+                    ));
+                }
+                if command == "task_cancel" || command.starts_with("task_") {
+                    return Err(Error::new(
+                        "outcome_unknown",
+                        "No desktop control receipt. Check task status before continuing.",
+                    ));
+                }
+                stopping = true;
+                deadline = Instant::now() + Duration::from_millis(opt.cancel_wait_ms);
+                let cancel = json!({"protocol":1,"command":"task_cancel","task_id":opt.task,
+                    "request_id":music_tag_core::unique_id(),"args":{"request_id":opt.request}});
+                let (target, tx) = (instance.clone(), send.clone());
+                std::thread::spawn(move || {
+                    let result = exchange(&target, cancel, &AtomicU8::new(0), &tx);
+                    let _ = tx.send(Event::CancelAck(result.is_ok_and(|v| v["ok"] == true)));
+                });
+            } else if stopping && expired {
+                let status = if acknowledged {
+                    "Cancellation acknowledged but final result is missing."
+                } else {
+                    "No cancellation or final receipt."
+                };
+                return Err(Error::new(
+                    "outcome_unknown",
+                    format!(
+                        "{status} Inspect the files and task before retrying. Nothing was replayed."
+                    ),
+                ));
+            }
+        }
     }
 }

@@ -55,12 +55,13 @@ pub async fn check_update(version: &str) -> Result<Value, String> {
 
 async fn latest() -> Result<Option<Value>, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    static CACHE: OnceLock<Mutex<Option<(Instant, Option<Value>)>>> = OnceLock::new();
+    type RecentRelease = Option<(Instant, Option<Value>)>;
+    static CACHE: OnceLock<Mutex<RecentRelease>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().await;
-    if let Some((time, value)) = &*cache {
-        if time.elapsed() < Duration::from_secs(600) {
-            return Ok(value.clone());
-        }
+    if let Some((time, value)) = &*cache
+        && time.elapsed() < Duration::from_secs(600)
+    {
+        return Ok(value.clone());
     }
     let client = CLIENT
         .get_or_init(|| {

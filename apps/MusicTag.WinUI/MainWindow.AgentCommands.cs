@@ -38,7 +38,8 @@ public sealed partial class MainWindow
         // The desktop and standalone commands retain the same Rust payload.
         // Inputs such as arbitrary TagLib keys must survive the UI round trip.
         var paths = AgentTargets(command, args);
-        bool changesFiles = command is "save" or "undo" or "recycle" or "rename_apply" or "tags_apply" or "organize_apply" or "batch_apply" or "undo_batch" or "media_batch_apply" or "write_track_reference";
+        bool changesFiles = command is "save" or "retry_exports" or "undo" or "recycle" or "rename_apply" or "tags_apply" or "organize_apply" or "batch_apply" or "undo_batch" or "media_batch_apply" or "write_track_reference";
+        if (command == "undo_batch") await ViewModel.EnsureBatchKnownAsync(args["id"]!.GetValue<string>());
         if (changesFiles) ViewModel.AgentEnsureKnownState(paths);
         if (paths.Length > 0 && command != "scan")
         {
@@ -53,6 +54,7 @@ public sealed partial class MainWindow
             else EditorScroll.ChangeView(null, 0, null, true);
         }
         var result = await AgentCoreAsync(command, args);
+        if (command == "confirm_write") await ViewModel.AcknowledgeVerifiedFileAsync(result.GetProperty("path").GetString()!);
         if (changesFiles)
         {
             try { await AgentSyncFilesAsync(command, result); }
@@ -67,6 +69,12 @@ public sealed partial class MainWindow
         else if (command is "settings_save" or "migration_import") await AgentRefreshSettingsAsync();
         else if (command.EndsWith("_preview") && result.ValueKind == JsonValueKind.Array)
             ShowAgentFilePreview(command, result);
+        else if (command == "batch_check")
+            ShowAgentPreview(FormatBatchCheck(result).Split(Environment.NewLine));
+        else if (command == "save_preview")
+            ShowAgentPreview(result.GetProperty("items").EnumerateArray().Select(row =>
+                row.GetProperty("path").GetString() + " · " + (row.TryGetProperty("error", out var error)
+                ? L10n.Message(error.ToString()) : row.GetProperty("updates") + " · " + row.GetProperty("exports"))));
         else if (command == "media_batch_preview" && result.TryGetProperty("items", out var items))
             ShowAgentPreview(items.EnumerateArray().Select(FormatMediaPreview));
         else if (command == "cover_search" && result.TryGetProperty("results", out var covers))
@@ -99,10 +107,10 @@ public sealed partial class MainWindow
     {
         if (command is "read" or "undo" or "history" or "track_reference" or "write_track_reference" or "resolve_track_reference")
             return args["path"] is { } path ? [path.GetValue<string>()] : [];
-        if (command is "rename_apply" or "tags_apply" or "organize_apply" or "batch_apply" or "media_batch_apply")
+        if (command is "rename_apply" or "tags_apply" or "organize_apply" or "batch_apply" or "media_batch_apply" or "retry_exports")
         {
             string key = command == "batch_apply" ? "matches" : "items";
-            string source = command is "tags_apply" or "batch_apply" or "media_batch_apply" ? "path" : "from";
+            string source = command is "tags_apply" or "batch_apply" or "media_batch_apply" or "retry_exports" ? "path" : "from";
             return args[key] is JsonArray items
                 ? items.Select(item => item?[source]?.GetValue<string>()).OfType<string>().ToArray()
                 : [];
@@ -115,8 +123,8 @@ public sealed partial class MainWindow
         if (command is "rename_preview" or "filename_transform_preview" or "organize_preview")
         {
             var items = result.Deserialize<RenameItem[]>(CoreClient.JsonOptions) ?? [];
-            ShowAgentPreview(items.Select(item => command == "organize_preview" && string.IsNullOrEmpty(item.Error)
-                ? $"{item.From} → {item.To}" : item.Display));
+            ShowAgentPreview(items.Select(item => (string.IsNullOrEmpty(item.Error) ? $"{item.From} → {item.To}" : item.Display)
+                + (item.Sidecars.Count == 0 ? "" : Environment.NewLine + item.SidecarDisplay)));
         }
         else
         {

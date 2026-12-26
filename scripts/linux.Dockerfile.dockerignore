@@ -9,6 +9,10 @@
 !skills/riffden/**
 !scripts/test-linux.py
 !scripts/test-portable.py
+!scripts/test-protection.py
+!scripts/test-formats.py
+!docs/riffden-audit-repro.py
 !scripts/linux-usage.md
+!scripts/THIRD-PARTY-NOTICES.txt
 !.build/downloads/taglib-2.3.2.tar.gz
 !.build/downloads/zlib-1.3.2.tar.gz

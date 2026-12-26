@@ -44,7 +44,13 @@ public sealed class OnlineApplicationOptions : ObservableObject
     private bool _removeLyricBlankLines;
     private bool _removeLyricHeaders;
     private string _translationScript = "keep";
-    public string LyricTranslationMode { get => _lyricTranslationMode; set => SetProperty(ref _lyricTranslationMode, LyricModes.Contains(value) ? value : "original"); }
+    public bool InheritLyricMode { get; set; }
+    public bool CombineSources { get; set; }
+    public string LyricTranslationMode
+    {
+        get => _lyricTranslationMode;
+        set { InheritLyricMode = false; SetProperty(ref _lyricTranslationMode, LyricModes.Contains(value) ? value : "original"); }
+    }
     public int NetworkConcurrency { get => _networkConcurrency; set => SetProperty(ref _networkConcurrency, Math.Clamp(value, 1, 12)); }
     public bool SkipInstrumentalLyrics { get => _skipInstrumentalLyrics; set => SetProperty(ref _skipInstrumentalLyrics, value); }
     public bool NormalizeLyricTimestamps { get => _normalizeLyricTimestamps; set => SetProperty(ref _normalizeLyricTimestamps, value); }
@@ -54,7 +60,7 @@ public sealed class OnlineApplicationOptions : ObservableObject
     public string TranslationScript { get => _translationScript; set => SetProperty(ref _translationScript, TranslationScripts.Contains(value) ? value : "keep"); }
     public OnlineFieldOption Field(string key) => Fields.Single(f => f.Key == key);
     public void RefreshLanguage() { foreach (var field in Fields) field.RefreshLanguage(); }
-    public OnlineApplicationOptions Clone() { var copy = new OnlineApplicationOptions(); copy.Load(ToSettings()); return copy; }
+    public OnlineApplicationOptions Clone() { var copy = new OnlineApplicationOptions(); copy.Load(ToSettings()); copy.InheritLyricMode = InheritLyricMode; return copy; }
     public Dictionary<string, object> FieldOptions() => Fields.ToDictionary(f => f.Key, f => (object)new { enabled = f.Enabled, write_mode = f.WriteMode, overwrite = f.Overwrite });
     public object LyricCleanup() => new
     {
@@ -70,12 +76,13 @@ public sealed class OnlineApplicationOptions : ObservableObject
         ["lyric_translation_mode"] = LyricTranslationMode,
         ["lyric_cleanup"] = JsonSerializer.SerializeToNode(LyricCleanup(), CoreClient.JsonOptions),
         ["network_concurrency"] = NetworkConcurrency,
+        ["combine_sources"] = CombineSources,
         ["skip_instrumental_lyrics"] = SkipInstrumentalLyrics
     };
     public void Load(JsonNode? node, string legacyLyricMode = "original")
     {
         foreach (var field in Fields) { field.Enabled = true; field.Overwrite = false; field.WriteMode = "tag"; }
-        NetworkConcurrency = 4; SkipInstrumentalLyrics = true;
+        NetworkConcurrency = 4; SkipInstrumentalLyrics = true; CombineSources = false;
         LyricTranslationMode = legacyLyricMode;
         NormalizeLyricTimestamps = false; RemoveLyricTimestamps = false;
         RemoveLyricBlankLines = false; RemoveLyricHeaders = false; TranslationScript = "keep";
@@ -84,7 +91,7 @@ public sealed class OnlineApplicationOptions : ObservableObject
             foreach (var field in Fields)
             {
                 // An explicit field map disables absent rows. An absent map uses defaults.
-                field.Enabled = fields[field.Key] is JsonObject row && Read(row, "enabled", false);
+                field.Enabled = fields[field.Key] is JsonObject row && Read(row, "enabled", true);
                 if (fields[field.Key] is not JsonObject item) continue;
                 field.WriteMode = Read(item, "write_mode", "tag");
                 field.Overwrite = Read(item, "overwrite", false);
@@ -99,6 +106,7 @@ public sealed class OnlineApplicationOptions : ObservableObject
             TranslationScript = Read(cleanup, "translation_script", "keep");
         }
         NetworkConcurrency = Read(settings, "network_concurrency", 4);
+        CombineSources = Read(settings, "combine_sources", false);
         SkipInstrumentalLyrics = Read(settings, "skip_instrumental_lyrics", true);
     }
     private static T Read<T>(JsonObject settings, string key, T fallback)
@@ -119,6 +127,8 @@ public sealed class OnlineExport
 
 public sealed class OnlinePreviewResponse
 {
+    public string? ReviewId { get; set; }
+    public Dictionary<string, System.Text.Json.JsonElement> FieldSources { get; set; } = [];
     public Dictionary<string, string[]> Updates { get; set; } = [];
     public List<Picture>? Pictures { get; set; }
     public List<OnlineExport> Exports { get; set; } = [];

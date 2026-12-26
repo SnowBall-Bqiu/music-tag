@@ -66,7 +66,7 @@ impl Default for MergeOptions {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FieldSource {
     pub provider: String,
     pub id: String,
@@ -189,7 +189,7 @@ async fn compose_inner(
             "组合仅接受一个文件及每来源一个候选",
         ));
     }
-    let settings = crate::settings::read(root)?;
+    let settings = crate::settings::network(root)?;
     let priority = match options.priority.take() {
         Some(priority) => priority,
         None => settings
@@ -507,6 +507,7 @@ async fn compose_inner(
         let mode = options
             .lyric_translation_mode
             .as_deref()
+            .or_else(|| settings["online_application_options"]["lyric_translation_mode"].as_str())
             .or_else(|| settings["lyric_translation_mode"].as_str())
             .unwrap_or("original");
         let connector = settings["lyric_translation_connector"]

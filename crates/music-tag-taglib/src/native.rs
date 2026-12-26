@@ -3,6 +3,7 @@ use libloading::Library;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
 const BRIDGE_NAME: &str = "music_tag_native.dll";
@@ -71,13 +72,43 @@ struct Api {
     add_picture:
         unsafe extern "C" fn(Handle, *const c_char, u32, *const c_char, *const u8, usize) -> c_int,
     save: unsafe extern "C" fn(Handle, u32) -> c_int,
+    layers: Option<unsafe extern "C" fn(Handle, u32) -> c_int>,
     // Keep the library loaded until all handles and borrowed function pointers die.
     _library: Library,
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires the compiled native bridge"]
+fn reuses_validated_library_across_threads() {
+    let first = Api::load().unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..64 {
+                    assert!(Arc::ptr_eq(&first, &Api::load().unwrap()));
+                }
+            });
+        }
+    });
+    let weak = Arc::downgrade(&first);
+    drop(first);
+    assert!(weak.upgrade().is_some());
+}
+
 impl Api {
-    fn load() -> Result<Self, String> {
+    fn load() -> Result<Arc<Self>, String> {
+        // Keep one validated module resident. Handles themselves remain
+        // per-file and are never shared across worker threads.
+        static LAST: Mutex<Option<(PathBuf, Arc<Api>)>> = Mutex::new(None);
         let path = bridge_path()?;
+        let mut last = LAST
+            .lock()
+            .map_err(|_| "Cannot access the native library cache")?;
+        if let Some((loaded, api)) = last.as_ref().filter(|(loaded, _)| loaded == &path) {
+            debug_assert_eq!(loaded, &path);
+            return Ok(Arc::clone(api));
+        }
         // Only search the DLL's directory and Windows' default safe directories
         // for dependencies. Never search the current working directory.
         #[cfg(windows)]
@@ -141,11 +172,16 @@ impl Api {
             clear_pictures: get!("mt_clear_pictures"),
             add_picture: get!("mt_add_picture"),
             save: get!("mt_save"),
+            layers: unsafe { library.get(b"mt_set_layer_policy\0") }
+                .ok()
+                .map(|v| *v),
             _library: library,
         };
         if unsafe { (api.abi_version)() } != 1 {
             return Err(format!("Unsupported {BRIDGE_NAME} ABI version; expected 1"));
         }
+        let api = Arc::new(api);
+        *last = Some((path, Arc::clone(&api)));
         Ok(api)
     }
 
@@ -322,10 +358,19 @@ pub(super) fn write(
     pictures: Option<&[Picture]>,
     clear: bool,
     id3v2_version: u32,
+    layers: LayerPolicy,
 ) -> Result<(), String> {
     let api = Api::load()?;
     let file = api.open_file(path, false)?;
     let raw = file.raw();
+    if let Some(set) = api.layers {
+        api.check(unsafe { set(raw, layers as u32) })?;
+    } else if path
+        .extension()
+        .is_some_and(|v| v.eq_ignore_ascii_case("mp3") || v.eq_ignore_ascii_case("tak"))
+    {
+        return Err("This write requires the updated native tag bridge".into());
+    }
     if clear {
         api.check(unsafe { (api.clear)(raw) })?;
     }

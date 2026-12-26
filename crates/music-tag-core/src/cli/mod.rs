@@ -35,6 +35,9 @@ struct Options {
     task: Option<String>,
     request: String,
     progress: bool,
+    compact_pictures: bool,
+    desktop_idle_ms: u64,
+    cancel_wait_ms: u64,
 }
 
 fn usage(message: impl Into<String>) -> Error {
@@ -47,6 +50,8 @@ impl Options {
         let mut command = Vec::new();
         self.mode = "auto".to_owned();
         self.request = music_tag_core::unique_id();
+        self.desktop_idle_ms = 300_000;
+        self.cancel_wait_ms = 5_000;
         let mut directory = None;
         while let Some(arg) = args.next() {
             if arg == "--" {
@@ -76,7 +81,22 @@ impl Options {
                 "--instance" => self.instance = Some(value()?),
                 "--task" => self.task = Some(value()?),
                 "--request-id" => self.request = value()?,
+                "--desktop-idle-ms" | "--cancel-wait-ms" => {
+                    let n = value()?
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| (100..=86_400_000).contains(n))
+                        .ok_or_else(|| {
+                            usage(format!("{flag} must be 100 to 86400000 milliseconds"))
+                        })?;
+                    if flag == "--desktop-idle-ms" {
+                        self.desktop_idle_ms = n;
+                    } else {
+                        self.cancel_wait_ms = n;
+                    }
+                }
                 "--progress" if inline.is_none() => self.progress = true,
+                "--compact-pictures" if inline.is_none() => self.compact_pictures = true,
                 "--json" if inline.is_none() => {}
                 _ => command.push(arg),
             }
@@ -171,7 +191,7 @@ impl Options {
             ));
         }
         #[cfg(target_os = "linux")]
-        if let Some(reason) = catalog::linux_unavailable(command, args) {
+        if let Some(reason) = catalog::linux_unavailable(command) {
             return Err(Error::new("platform", reason));
         }
         local::execute(self, command, args)

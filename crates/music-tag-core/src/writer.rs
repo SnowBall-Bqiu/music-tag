@@ -65,10 +65,31 @@ type Reservation = OwnedHandle;
 #[cfg(target_os = "linux")]
 type Reservation = File;
 
+#[cfg(test)]
 pub(crate) fn acquire(root: &Path, args: &Value) -> Result<(File, Vec<Reservation>)> {
+    acquire_planned(root, args, "").map(|w| (w._lease, w._reservations))
+}
+pub(crate) struct Writer {
+    _lease: File,
+    _reservations: Vec<Reservation>,
+    pub automatic: std::collections::HashMap<String, std::path::PathBuf>,
+}
+
+pub(crate) fn acquire_planned(root: &Path, args: &Value, command: &str) -> Result<Writer> {
     let writer = mutation_lease(root)?;
-    let reservations = reserve_directories(args)?;
-    Ok((writer, reservations))
+    let plan = crate::exports::targets(root, command, args)?;
+    let outputs = plan.iter().map(|row| row.path.clone()).collect::<Vec<_>>();
+    let reservations = reserve_all(args, &outputs)?;
+    let automatic = plan
+        .into_iter()
+        .filter(|row| row.automatic)
+        .map(|row| (row.source, row.path))
+        .collect();
+    Ok(Writer {
+        _lease: writer,
+        _reservations: reservations,
+        automatic,
+    })
 }
 
 pub(crate) fn mutation_lease(root: &Path) -> Result<File> {
@@ -79,6 +100,9 @@ pub(crate) fn mutation_lease(root: &Path) -> Result<File> {
 // source and destination directories, including same-name lyric and art files.
 // A failed acquisition drops all reservations made by that call.
 pub(crate) fn reserve_directories(args: &Value) -> Result<Vec<Reservation>> {
+    reserve_all(args, &[])
+}
+fn reserve_all(args: &Value, outputs: &[std::path::PathBuf]) -> Result<Vec<Reservation>> {
     let mut directories = BTreeSet::new();
     let mut add = |value: &Value| {
         if let Some(parent) = value.as_str().and_then(|path| Path::new(path).parent()) {
@@ -106,6 +130,10 @@ pub(crate) fn reserve_directories(args: &Value) -> Result<Vec<Reservation>> {
             }
         }
     };
+    for output in outputs {
+        // Never create a missing parent during reservation or validation.
+        add(&Value::String(crate::files::display(output)));
+    }
     add(&args["path"]);
     for key in ["paths", "items", "matches"] {
         if let Some(rows) = args[key].as_array() {

@@ -23,7 +23,14 @@ impl From<std::io::Error> for Error {
 }
 impl From<rusqlite::Error> for Error {
     fn from(value: rusqlite::Error) -> Self {
-        Self::new("database", value.to_string())
+        if matches!(
+            value.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        ) {
+            Self::new("busy", "数据库正由其它进程写入或升级，请稍后重试")
+        } else {
+            Self::new("database", value.to_string())
+        }
     }
 }
 impl From<serde_json::Error> for Error {

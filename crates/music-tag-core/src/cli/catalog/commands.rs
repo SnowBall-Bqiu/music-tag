@@ -17,6 +17,17 @@ const fn arg(name: &'static str, kind: Kind, description: &'static str) -> Argum
 
 const PATH: Argument = arg("path", Path, "Path to the file.").positional();
 const PATH_OPTION: Argument = arg("path", Path, "Path to the file.");
+const SOURCE_VERSION: Argument = arg(
+    "source_version",
+    Text,
+    "File fingerprint returned by tags read --versioned-preview or online reference.",
+);
+const MAX_BYTES: Argument = arg(
+    "max_bytes",
+    Integer,
+    "Maximum encoded bytes. Zero adds no extra limit.",
+)
+.default("0");
 const PATHS: Argument = arg("paths", Paths, "Files or directories to process.").positional();
 const PATTERN: Argument = arg(
     "pattern",
@@ -185,7 +196,40 @@ const SAVE_FIELDS: &[Argument] = &[
         Array,
         "Array of pictures replacing the embedded artwork.",
     ),
-    arg("clear", Boolean, "Clear all existing tags and artwork.").default("false"),
+    arg(
+        "preview_id",
+        Text,
+        "Bind this save to the exact settings and outputs returned by tags preview.",
+    ),
+    arg(
+        "source_versions",
+        Object,
+        "Path to version map from tags preview.",
+    ),
+    arg(
+        "mp3_layers",
+        Text,
+        "MP3 edit scope: sync, primary, or remove_legacy.",
+    )
+    .default("settings"),
+    arg(
+        "picture_mode",
+        Text,
+        "Merge pictures per file: append, replace_front, or replace_all.",
+    )
+    .default("replace_all"),
+    arg(
+        "skip_hardlinks",
+        Boolean,
+        "Skip files with multiple hard links.",
+    )
+    .default("false"),
+    arg(
+        "clear_all",
+        Boolean,
+        "Explicitly clear all tags and artwork. Cannot be combined with a named key.",
+    )
+    .default("false"),
     arg(
         "fill_empty_fields",
         Texts,
@@ -229,34 +273,51 @@ pub(super) const COMMANDS: &[Command] = &[
     command("info", "info", Read, "Show engine, formats, providers, and data directory.", "info", &[]),
     command("scan", "scan", Read, "Scan audio files and folders.", r#"scan "D:\Music" --recursive"#, &[
         PATHS, arg("recursive", Boolean, "Walk nested directories.").default("true"),
+        arg("use_preferences",Boolean,"Apply saved scan filters. Pass --no-use-preferences for an unfiltered scan.").default("true"),
+        arg("restrict_extensions",Text,"Only include these extensions, separated by a comma, space or semicolon.").default("settings"),
+        arg("minimum_duration_seconds",Integer,"Minimum track duration, in seconds.").default("settings"),
         arg("ignore_video", Boolean, "Skip files with a detected MP4 video stream.").default("settings"),
         arg("query", Text, "Keep files whose selected field contains this text."),
         arg("file_field", Text, "File filter field such as any, title, artist, album, or path.").default("any"),
     ]),
-    command("tags read", "read", Read, "Read a file's tags, artwork, and technical metadata.", r#"tags read "song.flac""#, &[PATH, DRAFT]),
+    command("tags read", "read", Read, "Read a file's tags, artwork, and technical metadata.", r#"tags read "song.flac""#, &[PATH, DRAFT, arg("versioned_preview", Boolean, "Include the full file fingerprint for a version-bound review.").default("false")]),
+    command("tags preview","save_preview",Preview,"Preview per-file format normalization, sidecar targets and existing files.",r#"tags preview song.m4a --set TRACKNUMBER=03/12"#,SAVE_FIELDS),
+    command("batch retry","retry_exports",Write,"Retry only failed exports. Pass the returned retry objects in items.","batch retry --input retry.json",&[ITEMS]),
     command("tags set", "save", Write, "Set, remove, or replace tags and artwork.", r#"tags set "song.flac" --set TITLE="Song" --set ARTIST="One" --set ARTIST="Two""#, SAVE_FIELDS),
     command("tags clear", "save", Write, "Clear named tags, or clear all tags and artwork when no keys are given.", r#"tags clear "song.flac" --tag COMMENT"#, SAVE_FIELDS),
     command("tags history", "history", Read, "Read tags and restore availability from the file's history.", "tags history song.flac", &[PATH]),
     command("tags undo", "undo", Write, "Restore the most recent eligible backup.", "tags undo song.flac", &[PATH, DRAFT]),
-    command("batch history", "batch_operations", Read, "List recorded file operations and restore status.", "batch history", &[]),
+    command("batch history", "batch_operations", Read, "List recorded file operations and restore status.", "batch history", &[
+        arg("limit",Integer,"Page size from 1 to 1000.").default("1000"),
+        arg("offset",Integer,"First record offset.").default("0"),
+    ]),
+    command("batch cleanup","batch_cleanup",Write,"Preview removal of terminal batch records. Active and recoverable items are protected.","batch cleanup --keep 1000",&[
+        arg("keep",Integer,"Newest terminal batches to keep.").default("1000"),
+        arg("apply",Boolean,"Remove eligible metadata after review.").default("false")
+    ]),
+    command("batch check","batch_check",Read,"Check current file and backup fingerprints for one batch without modifying anything.","batch check BATCH_ID",&[ID]),
     command("batch undo", "undo_batch", Write, "Restore safe items in a recorded file operation and report conflicts.", "batch undo BATCH_ID", &[ID, DRAFT]),
     command("batch preview", "media_batch_preview", Preview, "Preview per-file lyric or cover work.", "batch preview song.flac --operation lyrics_import", &[
         PATHS, OPERATION, arg("operations", Array, "Lyric cleaning operations."), ENCODING,
         arg("directory", Path, "Alternate sidecar directory."), DIMENSION, FORMAT, QUALITY,
-        arg("picture_index", Integer, "Zero-based artwork index."),
+        MAX_BYTES, arg("picture_index", Integer, "Zero-based artwork index."),
     ]),
     command("batch apply", "media_batch_apply", Write, "Apply an explicit lyric or cover preview.", "batch apply --input media-preview.json", &[
         ITEMS, OPERATION, arg("operations", Array, "Lyric cleaning operations."), ENCODING,
         arg("directory", Path, "Alternate sidecar directory."), DIMENSION, FORMAT, QUALITY,
-        arg("picture_index", Integer, "Zero-based artwork index."), DRAFT,
+        MAX_BYTES, arg("picture_index", Integer, "Zero-based artwork index."), DRAFT,
     ]),
     command("files recycle", "recycle", Write, "Move explicitly listed audio files to the Windows Recycle Bin.", "files recycle song.flac", &[PATHS, DRAFT]),
-    command("files pending", "pending_moves", Read, "Show pending file move recovery records.", "files pending", &[]),
+    command("files pending", "pending_moves", Read, "List pending moves, writes and undo records, including the observed version.", "files pending", &[]),
+    command("files confirm","confirm_write",Write,"Reconcile an interrupted write or undo after inspecting files pending. Never writes audio.","files confirm song.flac --history-id 1 --source-version VERSION",&[
+        PATH,arg("history_id",Integer,"Pending history ID."),arg("source_version",Text,"Current version from files pending."),
+        arg("keep_current",Boolean,"Acknowledge an externally changed file. Retain backup and prevent undo across this boundary.").default("false"),
+    ]),
     command("rename preview", "rename_preview", Preview, "Preview template-based filenames and optional conflict numbering.", r#"rename preview song.flac --pattern "{artist} - {title}""#, &[
         PATHS, PATTERN, RENAME_SIDECARS, arg("number_conflicts", Boolean, "Append a numeric suffix to occupied names.").default("false"),
     ]),
     command("rename apply", "rename_apply", Write, "Apply selected filename changes with optional sidecar moves.", "rename apply --input rename.json", &[ITEMS, RENAME_SIDECARS]),
-    command("rename transform", "filename_transform_preview", Preview, "Preview a Simplified or Traditional Chinese filename conversion.", "rename transform song.flac --operation simplified", &[PATHS, OPERATION]),
+    command("rename transform", "filename_transform_preview", Preview, "Preview a Simplified or Traditional Chinese filename conversion.", "rename transform song.flac --operation simplified", &[PATHS, OPERATION, RENAME_SIDECARS]),
     command("organize preview", "organize_preview", Preview, "Preview moving files to tag-based directories.", r#"organize preview song.flac --destination "D:\Music" --pattern "{artist}/{title}""#, &[
         PATHS, arg("destination", Path, "Destination root directory."), PATTERN, SIDECARS,
     ]),
@@ -274,7 +335,7 @@ pub(super) const COMMANDS: &[Command] = &[
     command("online search", "search", Network, "Search configured online metadata providers.", r#"online search "Artist Song" --provider itunes"#, &[arg("query", Text, "Metadata search query.").positional(), PROVIDERS]),
     command("online details", "fetch_details", Network, "Fetch a provider result by ID.", "online details itunes 123", &[PROVIDER.positional(), ID, arg("include_lyrics", Boolean, "Include provider lyrics when available.").default("true")]),
     command("online reference", "track_reference", Read, "Read a file's saved public provider association.", "online reference song.flac", &[PATH]),
-    command("online reference-set", "write_track_reference", Write, "Save or clear a public provider association on a file.", "online reference-set song.flac --provider netease --id 123", &[PATH, PROVIDER, arg("id", Text, "Public track identifier."), arg("clear", Boolean, "Remove the association.").default("false"), DRAFT]),
+    command("online reference-set", "write_track_reference", Write, "Save or clear a public provider association on a file.", "online reference-set song.flac --provider netease --id 123", &[PATH, PROVIDER, arg("id", Text, "Public track identifier."), arg("clear", Boolean, "Remove the association.").default("false"), SOURCE_VERSION, DRAFT]),
     command("online reference-resolve", "resolve_track_reference", Network, "Look up a file's saved public provider identifier.", "online reference-resolve song.flac", &[PATH]),
     command("online compose", "source_merge_preview", Preview, "Preview composing fields from multiple matching sources.", "online compose --input sources.json", &[
         arg("selected", Array, "Array of selected source candidates."), EXISTING, HAS_COVER, PATH_OPTION, DRAFT,
@@ -287,14 +348,14 @@ pub(super) const COMMANDS: &[Command] = &[
         LYRIC_MODE, LYRIC_CLEANUP,
     ]),
     command("online preview", "online_preview", Preview, "Preview applying a candidate with per-field settings.", "online preview --input candidate.json", &[
-        CANDIDATE, EXISTING, HAS_COVER, arg("local_title", Text, "Local title hint for source matching."),
+        CANDIDATE, EXISTING, HAS_COVER, PATH_OPTION, SOURCE_VERSION, arg("local_title", Text, "Local title hint for source matching."),
         FIELD_OPTIONS, LYRIC_MODE, LYRIC_CLEANUP, NETWORK_CONCURRENCY, SKIP_INSTRUMENTAL, COMBINE,
     ]),
     command("match preview", "batch_match", Preview, "Preview automatically matched candidates for audio files.", "match preview --selected", &[
         PATHS, PROVIDERS, NETWORK_CONCURRENCY, FIELD_OPTIONS, LYRIC_MODE, LYRIC_CLEANUP, SKIP_INSTRUMENTAL, COMBINE, DRAFT,
     ]),
     command("match apply", "batch_apply", Write, "Apply a desktop preview or explicit matches, including configured sidecars.", "match apply --preview P", &[
-        arg("matches", Array, "Explicit path, candidate and optional reviewed_lyrics objects."), PREVIEW,
+        arg("matches", Array, "Items with path and candidate. Pass source_version and reviewed from a version-bound online preview to commit the exact reviewed content. Optional reviewed_lyrics overrides just the lyric."), PREVIEW,
         FIELD_OPTIONS, LYRIC_MODE, LYRIC_CLEANUP, NETWORK_CONCURRENCY, SKIP_INSTRUMENTAL, COMBINE,
         arg("overwrite", Boolean, "Allow replacing populated metadata when no per-field options are supplied.").default("false"),
         arg("include_lyrics", Boolean, "Apply lyrics when no per-field options are supplied.").default("true"),
@@ -303,10 +364,10 @@ pub(super) const COMMANDS: &[Command] = &[
     command("cover import", "cover_import", Read, "Read artwork from an image file.", "cover import cover.jpg", &[PATH]),
     command("cover search", "cover_search", Network, "Find artwork by song, album, or artist.", r#"cover search "Album" --kind album"#, &[arg("query", Text, "Search terms.").positional(), arg("kind", Text, "One of song, album, or artist.").default("song"), PROVIDERS]),
     command("cover download", "cover_download", Network, "Read artwork from an online URL.", "cover download https://example.com/cover.jpg", &[arg("url", Text, "HTTP(S) image URL.").positional()]),
-    command("cover export", "cover_export", Write, "Write a picture object to an image file.", "cover export cover.jpg --input picture.json", &[PATH, PICTURE]),
-    command("cover resize", "cover_resize", Read, "Return resized, converted or compressed artwork.", "cover resize --max-dimension 800 --format auto --max-bytes 200000 --input picture.json", &[PICTURE, DIMENSION, FORMAT, QUALITY, arg("max_bytes", Integer, "Maximum encoded bytes. Use 0 for no limit.").default("0")]),
+    command("cover export", "cover_export", Write, "Write a picture object to an image file.", "cover export cover.jpg --input picture.json", &[PATH, PICTURE,arg("overwrite",Boolean,"Replace only an existing image of the matching type.").default("false")]),
+    command("cover resize", "cover_resize", Read, "Return resized, converted or compressed artwork.", "cover resize --max-dimension 800 --format auto --max-bytes 200000 --input picture.json", &[PICTURE, DIMENSION, FORMAT, QUALITY, MAX_BYTES]),
     command("lyrics transform", "lyrics_transform", Read, "Shift or normalize timestamps, remove headers, or replace text.", "lyrics transform --operation shift --offset-ms -250 --input lyrics.json", &[TEXT, OPERATION, OFFSET, FIND, REPLACEMENT, REGEX, LYRIC_CASE_SENSITIVE, LYRIC_MATCH_INDEX]),
-    command("lyrics find", "lyrics_find", Read, "Find lyric matches and return UTF-16 selection ranges.", "lyrics find --find chorus --no-case-sensitive --input lyrics.json", &[TEXT, FIND, REGEX, LYRIC_CASE_SENSITIVE]),
+    command("lyrics find", "lyrics_find", Read, "Find lyric matches and return UTF-16 selection ranges.", "lyrics find --find chorus --no-case-sensitive --input lyrics.json", &[TEXT, FIND, REGEX, LYRIC_CASE_SENSITIVE, arg("start_index",Integer,"Zero-based first occurrence on this page. Use next_index from the previous result.").default("0")]),
     command("lyrics timeline", "lyrics_timeline", Read, "Read timed lyric rows with stable indices.", "lyrics timeline --input lyrics.json", &[TEXT]),
     command("lyrics replace-lines", "lyrics_replace_lines", Read, "Replace selected timed lyric rows using a source timeline.", "lyrics replace-lines --line 3 --line 7 --input lyrics.json", &[
         arg("target", Text, "Lyrics text that receives the changes."), arg("source", Text, "Replacement lyrics source."), SELECTED_INDICES,
@@ -317,10 +378,11 @@ pub(super) const COMMANDS: &[Command] = &[
         arg("connector", Text, "Separator for same-line output.").default("settings"),
     ]),
     command("lyrics import", "lyrics_import", Read, "Read a local lyrics file and detect or select its encoding.", "lyrics import song.lrc --encoding big5", &[PATH, arg("encoding", Text, "Input charset. Omit it for automatic detection.").default("auto")]),
-    command("lyrics export", "lyrics_export", Write, "Write lyrics to a local encoded text file.", "lyrics export song.lrc --encoding utf-8 --input lyrics.json", &[PATH, TEXT, ENCODING]),
+    command("lyrics export", "lyrics_export", Write, "Write lyrics to a local encoded text file.", "lyrics export song.lrc --encoding utf-8 --input lyrics.json", &[PATH, TEXT, ENCODING,arg("overwrite",Boolean,"Allow replacing an existing lyric text file.").default("false")]),
     command("settings get", "settings_get", Read, "Read effective application settings.", "settings get", &[]),
-    command("settings set", "settings_save", Settings, "Update supplied application settings.", "settings set --input settings.json", &[arg("settings", Object, "Object of settings to change.")]),
-    command("migration import", "migration_import", Settings, "Import supported settings and history from a legacy directory.", r#"migration import "D:\MusicTag v1""#, &[arg("directory", Path, "Legacy application directory.").positional()]),
+    command("settings set", "settings_save", Settings, "Update supplied application settings.", "settings set --input settings.json", &[arg("settings", Object, "Object of settings to change."),arg("expected",Object,"Previous values of edited keys for conflict detection.")]),
+    command("migration preview","migration_preview",Preview,"Review configuration changes without importing history.","migration preview ./v1",&[arg("directory",Path,"Legacy application directory.").positional()]),
+    command("migration import", "migration_import", Settings, "Import supported settings and history from a legacy directory.", r#"migration import "D:\MusicTag v1""#, &[arg("directory", Path, "Legacy application directory.").positional(),arg("preview_id",Text,"Refuse changes since migration preview.")]),
     command("update check", "check_update", Network, "Check for a newer release.", "update check", &[]),
     command("desktop instances", "desktop_instances", Read, "List reachable desktop instances.", "desktop instances", &[]),
     command("task begin", "task_begin", Desktop, "Start an AI task and return its task ID.", "task begin", &[]),
@@ -358,9 +420,10 @@ pub(super) const COMMANDS: &[Command] = &[
     command("editor history", "editor_history", Desktop, "Read history or stage a history entry in the editor.", "editor history --index 0", &[INDEX]),
     command("editor cover", "editor_cover", Desktop, "Manipulate artwork in the desktop editor.", "editor cover --action add --path cover.jpg", &[
         arg("action", Text, "add, remove, select, resize, export, metadata, or copy."),
+        arg("picture_mode",Text,"For multi-selection add or copy: append, replace_front or replace_all.").default("append"),
         PATH, INDEX, arg("format", Text, "Output image format: auto, jpeg, or png."),
         QUALITY, arg("max_dimension", Integer, "Maximum image dimension in pixels.").default("settings"),
-        arg("max_bytes", Integer, "Maximum encoded bytes. Use 0 for no limit.").default("0"),
+        MAX_BYTES,
         arg("type", Integer, "Embedded picture type."),
         arg("description", Text, "Embedded picture description."), DRAFT,
     ]),
@@ -415,14 +478,15 @@ pub(super) const COMMANDS: &[Command] = &[
 pub(super) fn required(operation: &str) -> &'static [&'static str] {
     match operation {
         "rename_preview" | "filename_tags_preview" => &["pattern"],
-        "rename_apply" | "tags_apply" | "organize_apply" => &["items"],
+        "rename_apply" | "tags_apply" | "organize_apply" | "retry_exports" => &["items"],
         "filename_transform_preview" => &["operation"],
         "organize_preview" => &["destination", "pattern"],
         "tags_transform_preview" => &["fields", "operation"],
         "tags_redecode_preview" => &["fields", "to_encoding"],
         "text_redecode" => &["text", "from_encoding", "to_encoding"],
         "search" | "cover_search" => &["query"],
-        "undo_batch" => &["id"],
+        "undo_batch" | "batch_check" => &["id"],
+        "confirm_write" => &["path", "history_id", "source_version"],
         "media_batch_preview" => &["operation"],
         "media_batch_apply" => &["operation", "items"],
         "track_reference" | "write_track_reference" | "resolve_track_reference" => &["path"],
@@ -439,7 +503,7 @@ pub(super) fn required(operation: &str) -> &'static [&'static str] {
         "lyrics_merge" => &["original"],
         "lyrics_export" => &["path", "text"],
         "settings_save" => &["settings"],
-        "migration_import" => &["directory"],
+        "migration_import" | "migration_preview" => &["directory"],
         "list_import" | "list_select" => &["paths"],
         "list_sort" => &["key"],
         "editor_cover" | "editor_lyrics" => &["action"],
@@ -570,24 +634,29 @@ pub(super) fn choices(operation: &str, argument: &str) -> Option<JsonValue> {
             "add", "remove", "select", "resize", "export", "metadata", "copy",
         ][..],
         ("editor_lyrics", "action") => &["import", "export", "set", "transform"][..],
-        ("cover_resize", "format") => &["jpeg", "jpg", "png"][..],
-        ("editor_cover", "format") => &["jpeg", "png"][..],
-        ("list_sort", "key") | ("list_columns", "columns") => &[
-            "title",
-            "name",
-            "artist",
-            "album",
-            "albumartist",
-            "year",
-            "track",
-            "disc",
-            "genre",
-            "duration",
+        (
+            "cover_resize" | "editor_cover" | "media_batch_preview" | "media_batch_apply",
             "format",
-            "bitrate",
-            "sample_rate",
-            "directory",
-        ][..],
+        ) => &["auto", "jpeg", "jpg", "png"][..],
+        (_, "mp3_layers") => &["sync", "primary", "remove_legacy"][..],
+        (_, "picture_mode") => &["append", "replace_front", "replace_all"][..],
+        ("list_sort", "key") | ("list_columns", "columns") | (_, "file_field") => {
+            let columns: Vec<JsonValue> =
+                serde_json::from_str(include_str!("../../columns.json")).unwrap();
+            let mut keys = Vec::new();
+            if argument == "file_field" {
+                keys.extend([json!("any"), json!("path")]);
+            }
+            keys.extend(
+                columns
+                    .iter()
+                    .filter(|c| {
+                        argument != "file_field" || c["key"] == "name" || c["tag"].is_string()
+                    })
+                    .map(|c| c["key"].clone()),
+            );
+            return Some(json!(keys));
+        }
         _ => return None,
     };
     Some(json!(values))
@@ -602,8 +671,12 @@ pub(super) fn input_example(operation: &str) -> Option<JsonValue> {
                 "lyrics":"[00:01.00]First line"
             }
         }),
-        "rename_apply" | "organize_apply" => json!({"items":[{"from":"old.flac","to":"new.flac"}]}),
-        "tags_apply" => json!({"items":[{"path":"song.flac","updates":{"TITLE":["Song"]}}]}),
+        "rename_apply" | "organize_apply" => json!({"items":[{
+            "from":"old.flac","to":"new.flac","include_sidecars":true,
+            "sidecars":[],"source_version":"<from preview>","destination_root":if operation=="organize_apply"{Some("<from preview>")}else{None},"plan_id":"<from preview>"}]}),
+        "tags_apply" => {
+            json!({"items":[{"path":"song.flac","source_version":"<from preview>","updates":{"TITLE":["Song"]}}]})
+        }
         "settings_save" => json!({"settings":{"backup_enabled":true}}),
         "lyrics_transform" => {
             json!({"text":"[00:05.00]First line","operation":"shift","offset_ms":1000})
@@ -622,13 +695,51 @@ pub(super) fn result(operation: &str) -> JsonValue {
             "data_directory",
             "engine",
             "supported_extensions",
+            "unsupported_extensions",
             "providers",
             "pending_moves",
+            "pending_writes",
+            "product",
         ],
-        "scan" => &["files", "errors", "filtered_video", "cancelled", "totals"],
-        "list_import" => &["files", "errors", "filtered_video", "cancelled"],
-        "read" | "undo" => &["path", "tags", "pictures", "format", "duration_ms"],
+        "scan" => &[
+            "files",
+            "errors",
+            "filtered_video",
+            "filtered_duration",
+            "filtered_extension",
+            "filtered_query",
+            "use_preferences",
+            "cancelled",
+            "totals",
+        ],
+        "list_import" => &[
+            "files",
+            "errors",
+            "filtered_video",
+            "filtered_duration",
+            "filtered_extension",
+            "cancelled",
+        ],
+        "read" => {
+            return json!({"data_type":"object","fields":["path","tags","pictures","format","duration_ms","capabilities","edit_revision"],"optional_fields":["source_version"]});
+        }
+        "undo" => &["path", "tags", "pictures", "format", "duration_ms"],
+        "save_preview" => &["items", "cancelled", "preview_id"],
+        "migration_import" | "migration_preview" => &[
+            "preview",
+            "preview_id",
+            "configuration",
+            "history",
+            "history_rows",
+            "migration_status",
+            "settings_imported",
+            "history_imported",
+            "decisions",
+            "changes",
+            "warnings",
+        ],
         "save"
+        | "retry_exports"
         | "rename_apply"
         | "tags_apply"
         | "organize_apply"
@@ -640,21 +751,36 @@ pub(super) fn result(operation: &str) -> JsonValue {
         | "write_track_reference" => {
             return json!({
                 "data_type":"object", "fields":["succeeded","failed","uncertain","cancelled","summary"],
-                "optional_fields":["operation_id","unreported","skipped","remaining","reference"],
-                "summary_fields":["succeeded","partial","failed","uncertain","unreported"]
+                "optional_fields":["operation_id","undo_available","unreported","skipped","remaining","retryable","unvisited","reference","requested_reference","interrupted","not_started","unchanged"],
+                "alternatives":if operation=="editor_save"{json!([{"unchanged":true},{"cancelled":true}])}else{json!([])},
+                "summary_fields":["total","succeeded","written","unchanged","duplicate","partial","failed","uncertain","skipped","interrupted","not_started","unreported"]
             });
         }
         "history" | "pending_moves" => return json!({"data_type":"array"}),
-        "batch_operations" => &["operations"],
+        "batch_operations" => &["operations", "has_more", "next_offset", "offset", "limit"],
+        "batch_check" => &[
+            "operation_id",
+            "items",
+            "verified",
+            "restored",
+            "blocked",
+            "unvisited",
+            "cancelled",
+        ],
+        "batch_cleanup" => &["eligible", "removed", "operation_ids", "applied"],
+        "confirm_write" => &["path", "history_id", "status", "file_modified"],
         "media_batch_preview" => &["items", "failed", "cancelled"],
         "rename_preview" | "organize_preview" | "filename_transform_preview" => {
-            return json!({"data_type":"array","item_fields":["from","to"],"optional_item_fields":["source_version","error"]});
+            return json!({"data_type":"array","item_fields":["from","to"],"optional_item_fields":["source_version","sidecars","include_sidecars","destination_root","plan_id","undo_supported","error"]});
         }
         "filename_tags_preview" | "tags_transform_preview" | "tags_redecode_preview" => {
-            return json!({"data_type":"array","item_fields":["path","updates"],"optional_item_fields":["source_version","before","error"]});
+            return json!({"data_type":"array","item_fields":["path","updates"],"optional_item_fields":["source_version","before","error","skipped_fields","tag_source"]});
         }
-        "search" | "cover_search" => &["results", "errors"],
-        "track_reference" => &["path", "reference"],
+        "search" => &["results", "errors"],
+        "cover_search" => &["results", "errors", "search_modes"],
+        "track_reference" => {
+            return json!({"data_type":"object","fields":["path","reference","source_version"],"optional_fields":["reference_error","invalid_values"]});
+        }
         "resolve_track_reference" => &["path", "reference", "track"],
         "fetch_details" => &["provider", "id", "title", "artists", "album"],
         "source_merge_preview" => &[
@@ -665,7 +791,9 @@ pub(super) fn result(operation: &str) -> JsonValue {
             "warnings",
             "cancelled",
         ],
-        "online_preview" => &["updates", "pictures", "exports", "warnings", "cancelled"],
+        "online_preview" => {
+            return json!({"data_type":"object","fields":["updates","field_sources","pictures","exports","warnings","cancelled"],"optional_fields":["review_id"]});
+        }
         "online_stage" | "source_merge_stage" | "match_stage" | "review_stage" => {
             &["staged", "written"]
         }
@@ -677,9 +805,18 @@ pub(super) fn result(operation: &str) -> JsonValue {
             &["mime_type", "picture_type", "description", "data"]
         }
         "cover_export" | "lyrics_export" => &["path"],
-        "lyrics_import" | "lyrics_transform" | "lyrics_merge" | "text_redecode" => &["text"],
+        "lyrics_import" => &[
+            "text",
+            "encoding",
+            "confidence",
+            "requires_confirmation",
+            "warnings",
+            "candidates",
+            "suspicious_lines",
+        ],
+        "lyrics_transform" | "lyrics_merge" | "text_redecode" => &["text"],
         "lyrics_timeline" => &["lines", "synchronized", "warnings"],
-        "lyrics_find" => &["matches"],
+        "lyrics_find" => &["matches", "truncated", "start_index", "next_index", "total"],
         "lyrics_replace_lines" => &["text", "replaced_count", "warnings"],
         "text_encodings" => &["encodings", "presets"],
         "check_update" => &["available", "status", "current_version", "message"],
@@ -708,6 +845,7 @@ pub(super) fn result(operation: &str) -> JsonValue {
             "lines",
             "sources",
             "selected_indices",
+            "comparison_rows_created",
             "dirty",
         ],
         "review_close" => &["path", "closed", "preserved", "written"],

@@ -40,8 +40,17 @@ pub fn original_tag_preview(
             let current = crate::files::read_summary(&path)?;
             let mut updates = BTreeMap::<&str, Vec<String>>::new();
             let mut before = BTreeMap::<&str, Vec<String>>::new();
+            let mut skipped = Vec::new();
             for field in fields {
                 let Some(raw_values) = original.fields.get(field) else {
+                    let reason = if original.skipped.contains(field) {
+                        "该帧含 UTF-16、复杂描述或无法安全恢复的重复项"
+                    } else if current.tags.contains_key(field) {
+                        "当前标签层不支持此字段的原始字节恢复"
+                    } else {
+                        "文件中没有此字段"
+                    };
+                    skipped.push(json!({"field":field,"reason":reason}));
                     continue;
                 };
                 let values = raw_values
@@ -65,7 +74,7 @@ pub fn original_tag_preview(
                 return Err(Error::new("stale_preview", "文件已变化，请重新生成预览"));
             }
             Ok(
-                json!({"path":current.path,"updates":updates,"before":before,"source_version":version,"tag_source":original.source}),
+                json!({"path":current.path,"updates":updates,"before":before,"source_version":version,"tag_source":original.source,"skipped_fields":skipped}),
             )
         })();
         rows.push(
@@ -202,7 +211,7 @@ pub fn decode(bytes: &[u8], encoding: &str) -> Result<String> {
     let text = match codec(encoding)? {
         Codec::Latin1 => bytes.iter().map(|byte| char::from(*byte)).collect(),
         Codec::Web(codec) if codec == UTF_16LE || codec == UTF_16BE => {
-            if bytes.len() % 2 != 0 {
+            if !bytes.len().is_multiple_of(2) {
                 return Err(Error::new("encoding", "UTF-16 数据包含不完整代码单元"));
             }
             let units = bytes

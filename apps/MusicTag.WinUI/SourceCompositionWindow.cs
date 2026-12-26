@@ -81,14 +81,14 @@ public sealed partial class MainWindow
     }
 
     private static readonly (string Id, string Label)[] CompositionProviders = [("netease", "网易云音乐"), ("qq", "QQ 音乐"), ("musicbrainz", "MusicBrainz"), ("itunes", "iTunes"), ("kugou", "酷狗"), ("kuwo", "酷我"), ("lastfm", "Last.fm"), ("vgmdb", "VGMdb")];
-    private UIElement CreateSourcePrioritySettings(out Action save, out Action reload)
+    private UIElement CreateSourcePrioritySettings(out Func<Dictionary<string,string[]>> save, out Action reload)
     {
         var content = new StackPanel { Spacing = 12 };
         content.Children.Add(new TextBlock { Text = L10n.T("为每个字段勾选可用来源，并拖动调整先后顺序。首个非空值优先；全部不选表示不组合该字段。默认在线来源开关仍控制网络请求。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 480, Opacity = 0.7 });
         var lists = new Dictionary<string, ObservableCollection<ProviderOrderChoice>>();
         var initialValues = new Dictionary<string, string[]>();
         var originalPriorities = new Dictionary<string, string[]>();
-        foreach (var (key, label) in new[] { ("TITLE", "标题"), ("ARTIST", "艺术家"), ("ALBUM", "专辑"), ("DATE", "年份 / 日期"), ("TRACKNUMBER", "音轨"), ("LYRICS", "歌词"), ("COVER", "封面") })
+        foreach (var (key, label) in new[] { ("TITLE", "标题"), ("ARTIST", "艺术家"), ("ALBUM", "专辑"), ("DATE", "年份 / 日期"), ("TRACKNUMBER", "音轨"), ("DISCNUMBER", "碟号"), ("GENRE", "流派"), ("COMMENT", "备注"), ("LYRICS", "歌词"), ("COVER", "封面") })
         {
             var values = new ObservableCollection<ProviderOrderChoice>(); lists[key] = values;
             var list = new ListView { ItemsSource = values, CanDragItems = true, CanReorderItems = true, AllowDrop = true, SelectionMode = ListViewSelectionMode.Single, MaxHeight = 300 };
@@ -108,7 +108,7 @@ public sealed partial class MainWindow
                 var current = choices.Where(choice => choice.Enabled).Select(choice => choice.Id).ToArray();
                 if (!current.SequenceEqual(initialValues[key])) saved[key] = current;
             }
-            ViewModel.SourceFieldPriority = saved;
+            return saved;
         };
         reload = () =>
         {

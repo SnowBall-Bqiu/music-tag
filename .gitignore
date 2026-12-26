@@ -17,6 +17,7 @@
 **/logs/
 **/cache/
 **/release-data/
+__pycache__/
 /.vs/
 *.user
 *.suo

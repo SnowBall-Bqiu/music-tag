@@ -1,14 +1,11 @@
-use crate::{
-    error::{Error, Result},
-    files::{Temporary, replace, sibling_temp},
-};
+use crate::error::{Error, Result};
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE};
 use opencc_fmmseg::{DictionaryMaxlength, OpenCC, OpenccConfig};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::BTreeMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -60,7 +57,10 @@ pub fn prepare_downloaded(
     Ok(text)
 }
 
-fn convert_translation(text: &str, script: TranslationScript) -> Result<std::borrow::Cow<'_, str>> {
+pub(crate) fn convert_translation(
+    text: &str,
+    script: TranslationScript,
+) -> Result<std::borrow::Cow<'_, str>> {
     let config = match script {
         TranslationScript::Keep => return Ok(std::borrow::Cow::Borrowed(text)),
         TranslationScript::Simplified => OpenccConfig::T2s,
@@ -78,6 +78,18 @@ fn convert_translation(text: &str, script: TranslationScript) -> Result<std::bor
     Ok(std::borrow::Cow::Owned(
         converter.convert_with_config(text, config, false),
     ))
+}
+
+pub(crate) fn validate_template(pattern: &str) -> Result<()> {
+    static TOKENS: OnceLock<Regex> = OnceLock::new();
+    let rest=TOKENS.get_or_init(||Regex::new(r"(?i)\{(filename|title|artist|first_artist|firstartist|albumartist|album|track|disc|year)\}").unwrap()).replace_all(pattern,"");
+    if pattern.trim().is_empty() || rest.contains(['{', '}', '\\', '/']) {
+        return Err(Error::new(
+            "settings",
+            "歌词文件名模板含未知占位符、目录分隔符或未配对的括号",
+        ));
+    }
+    Ok(())
 }
 
 pub fn sidecar_path(
@@ -103,7 +115,8 @@ pub fn sidecar_path(
         .as_str()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or("{filename}");
-    let token = Regex::new(r"\{([a-zA-Z]+)\}").unwrap();
+    validate_template(template)?;
+    let token = Regex::new(r"\{([a-zA-Z_]+)\}").unwrap();
     let mut unknown = None;
     let mut name = token
         .replace_all(template, |caps: &regex::Captures| {
@@ -116,6 +129,14 @@ pub fn sidecar_path(
                         .to_string();
                 }
                 "title" => "TITLE",
+                "first_artist" | "firstartist" => {
+                    return tags
+                        .get("ARTIST")
+                        .and_then(|v| v.first())
+                        .cloned()
+                        .unwrap_or_default();
+                }
+                "albumartist" => "ALBUMARTIST",
                 "artist" => "ARTIST",
                 "album" => "ALBUM",
                 "track" => "TRACKNUMBER",
@@ -126,7 +147,12 @@ pub fn sidecar_path(
                     return String::new();
                 }
             };
-            tags.get(key).map(|v| v.join("; ")).unwrap_or_default()
+            let connector = if matches!(key, "ARTIST" | "ALBUMARTIST") {
+                settings["artist_connector"].as_str().unwrap_or("; ")
+            } else {
+                "; "
+            };
+            tags.get(key).map(|v| v.join(connector)).unwrap_or_default()
         })
         .to_string();
     if let Some(token) = unknown {
@@ -191,151 +217,104 @@ pub fn merge_with_connector(
     if mode == "translation_first" {
         return merge_with_connector(translation, original, "interleave", connector);
     }
-    let timestamp = Regex::new(r"\[(\d{1,4}):(\d{2})(?:[.:](\d{1,3}))?\]").unwrap();
-    let mut translated = HashMap::<i64, Vec<String>>::new();
-    let mut translated_plain = Vec::new();
-    for line in translation.lines() {
-        let content = timestamp.replace_all(line, "").trim().to_owned();
-        if content.is_empty() {
-            continue;
-        }
-        let times = timestamp
-            .captures_iter(line)
-            .map(|c| parse_stamp(&c))
-            .collect::<Vec<_>>();
-        if times.is_empty() {
-            if !line.trim_start().starts_with('[') {
-                translated_plain.push(content);
-            }
-        } else {
-            for time in times {
-                let values = translated.entry(time).or_default();
-                if !values.contains(&content) {
-                    values.push(content.clone());
-                }
-            }
-        }
-    }
-    if translated.is_empty() {
-        return Ok(format!(
-            "{}\n\n{}",
-            original.trim_end(),
-            translated_plain.join("\n")
-        ));
-    }
-    let mut output = Vec::new();
-    let mut previous_translation = None::<String>;
-    let mut previous_time = 0;
-    let mut used_translation = HashSet::new();
-    for line in original.lines() {
-        let times = timestamp
-            .captures_iter(line)
-            .map(|c| parse_stamp(&c))
-            .collect::<Vec<_>>();
-        if times.is_empty() {
-            output.push(line.to_owned());
-            continue;
-        }
-        let content = timestamp.replace_all(line, "").trim().to_owned();
-        for time in times {
-            let converted = translated
-                .get(&time)
-                .map(|v| v.join(" / "))
-                .unwrap_or_default();
-            if !converted.is_empty() {
-                used_translation.insert(time);
-            }
-            let header = stamp(time);
-            if mode == "delayed_translation" {
-                if let Some(previous) = previous_translation.take() {
-                    output.push(format!("{}{previous}", stamp((time - 10).max(0))));
-                }
-                output.push(format!("{header}{content}"));
-                if !converted.is_empty() && converted != content {
-                    previous_translation = Some(converted);
-                }
-                previous_time = time;
-            } else if mode == "same_line" && !converted.is_empty() && converted != content {
-                if matches!(connector, "（）" | "「」" | "『』" | "〖〗" | "【】") {
-                    let mut pair = connector.chars();
-                    let left = pair.next().unwrap();
-                    let right = pair.next().unwrap();
-                    output.push(format!("{header}{content}{left}{converted}{right}"));
-                } else {
-                    output.push(format!("{header}{content}{connector}{converted}"));
-                }
-            } else {
-                output.push(format!("{header}{content}"));
-                if !converted.is_empty() && converted != content {
-                    output.push(format!("{header}{converted}"));
-                }
-            }
-        }
-    }
-    if let Some(previous) = previous_translation {
-        output.push(format!(
-            "{}{previous}",
-            stamp(previous_time.saturating_add(10000))
-        ));
-    }
-    let unmatched = translated
-        .into_iter()
-        .filter(|(time, _)| !used_translation.contains(time))
-        .collect::<BTreeMap<_, _>>();
-    if !unmatched.is_empty() {
-        for (time, lines) in unmatched {
-            for line in lines {
-                output.push(format!("{}{line}", stamp(time)));
-            }
-        }
-        output = transform(&output.join("\n"), "normalize_timestamps", &Value::Null)?
-            .lines()
-            .map(str::to_owned)
-            .collect();
-    }
-    output.extend(translated_plain);
-    Ok(output.join("\n"))
+    crate::lyrics_timeline::merge(original, translation, mode, connector)
 }
 
-pub fn import(path: &Path) -> Result<String> {
-    let bytes = read_lrc_bytes(path)?;
-    if let Some((encoding, offset)) = Encoding::for_bom(&bytes) {
-        let (text, errors) = encoding.decode_without_bom_handling(&bytes[offset..]);
-        if errors {
-            return Err(Error::new("encoding", "歌词文件包含无效编码"));
-        }
-        return Ok(text.into_owned());
-    }
-    if let Some(encoding) = lrc_utf16_encoding(&bytes) {
-        return crate::text_encoding::decode(&bytes, encoding);
-    }
-    if let Ok(text) = std::str::from_utf8(&bytes) {
-        return Ok(text.to_owned());
-    }
-    // Keep the established GB18030 fallback. Other BOM-less legacy
-    // encodings can overlap its byte ranges and require an explicit choice.
-    let (text, _, errors) = encoding_rs::GB18030.decode(&bytes);
-    if errors {
-        return Err(Error::new("encoding", "歌词编码无法识别，请指定编码"));
-    }
-    Ok(text.into_owned())
+#[derive(Serialize)]
+pub(crate) struct Import {
+    pub text: String,
+    pub encoding: String,
+    pub confidence: &'static str,
+    pub requires_confirmation: bool,
+    pub candidates: Vec<&'static str>,
+    pub suspicious_lines: Vec<usize>,
+    pub warnings: Vec<&'static str>,
 }
 
-pub fn import_with_encoding(path: &Path, label: &str) -> Result<String> {
+pub(crate) fn import(path: &Path, label: Option<&str>) -> Result<Import> {
     let bytes = read_lrc_bytes(path)?;
-    if let Some((encoding, offset)) = Encoding::for_bom(&bytes) {
-        let generic_utf16 = matches!(
-            label.trim().to_ascii_lowercase().as_str(),
-            "utf-16" | "utf16" | "unicode"
-        );
-        let encoding_matches = Encoding::for_label(label.as_bytes()) == Some(encoding)
-            || generic_utf16 && (encoding == UTF_16LE || encoding == UTF_16BE);
-        if !encoding_matches {
-            return Err(Error::new("encoding", "所选编码与歌词文件的 BOM 不一致"));
+    let selected = label
+        .map(str::trim)
+        .filter(|s| !s.eq_ignore_ascii_case("auto"));
+    let mut candidates = Vec::new();
+    let (text, encoding, confidence) = if let Some((encoding, offset)) = Encoding::for_bom(&bytes) {
+        if let Some(label) = selected {
+            let generic = matches!(
+                label.to_ascii_lowercase().as_str(),
+                "utf-16" | "utf16" | "unicode"
+            );
+            if !(Encoding::for_label(label.as_bytes()) == Some(encoding)
+                || generic && (encoding == UTF_16LE || encoding == UTF_16BE))
+            {
+                return Err(Error::new("encoding", "所选编码与歌词文件的 BOM 不一致"));
+            }
         }
-        return crate::text_encoding::decode(&bytes[offset..], encoding.name());
+        (
+            crate::text_encoding::decode(&bytes[offset..], encoding.name())?,
+            encoding.name().to_owned(),
+            "bom",
+        )
+    } else if let Some(label) = selected {
+        (
+            crate::text_encoding::decode(&bytes, label)?,
+            label.to_owned(),
+            "explicit",
+        )
+    } else if let Some(label) = lrc_utf16_encoding(&bytes) {
+        (
+            crate::text_encoding::decode(&bytes, label)?,
+            label.to_owned(),
+            "structure",
+        )
+    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+        (text.to_owned(), "UTF-8".into(), "utf8")
+    } else {
+        // Many legacy CJK sequences are valid in more than one encoding.
+        // Give a preview but do not let ambiguous guesses become tag writes.
+        let mut decoded = None;
+        for name in ["GB18030", "Big5", "Shift_JIS", "EUC-KR", "windows-1252"] {
+            if let Ok(text) = crate::text_encoding::decode(&bytes, name) {
+                if decoded.is_none() {
+                    decoded = Some((text, name.to_owned(), "unconfirmed"))
+                }
+                candidates.push(name);
+            }
+        }
+        decoded.ok_or_else(|| Error::new("encoding", "歌词编码无法识别，请指定编码"))?
+    };
+    if text.contains('\0') {
+        return Err(Error::new(
+            "encoding",
+            "歌词含有 NUL 字符，请检查是否应选择 UTF-16 或其他编码",
+        ));
     }
-    crate::text_encoding::decode(&bytes, label)
+    let uncertain = confidence == "unconfirmed";
+    let suspicious_lines: Vec<_> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            (line.chars().any(|ch| {
+                ch == '\u{fffd}' || ch.is_control() && ch != '\t' || uncertain && !ch.is_ascii()
+            }))
+            .then_some(i + 1)
+        })
+        .take(50)
+        .collect();
+    let requires_confirmation = uncertain || (selected.is_none() && !suspicious_lines.is_empty());
+    let warnings = if requires_confirmation {
+        vec!["自动检测结果需要人工核对，请指定正确编码后再导入。"]
+    } else {
+        Vec::new()
+    };
+    Ok(Import {
+        text,
+        encoding,
+        confidence,
+        requires_confirmation,
+        candidates,
+        suspicious_lines,
+        warnings,
+    })
 }
 
 fn read_lrc_bytes(path: &Path) -> Result<Vec<u8>> {
@@ -352,27 +331,31 @@ fn read_lrc_bytes(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn lrc_utf16_encoding(bytes: &[u8]) -> Option<&'static str> {
-    let bytes = bytes.strip_prefix(&[b' ', 0]).unwrap_or(bytes);
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let prefix_len = bytes
+        .chunks_exact(2)
+        .take_while(|pair| {
+            pair[0] == 0 && pair[1].is_ascii_whitespace()
+                || pair[1] == 0 && pair[0].is_ascii_whitespace()
+        })
+        .count()
+        * 2;
+    let bytes = &bytes[prefix_len..];
     let mut le = 0;
     let mut be = 0;
     for pair in bytes.chunks_exact(2).take(128) {
         le += usize::from(pair[0].is_ascii_graphic() && pair[1] == 0);
         be += usize::from(pair[0] == 0 && pair[1].is_ascii_graphic());
     }
-    if le >= 4 && be == 0 && bytes.starts_with(&[b'[', 0]) {
+    if le >= 4 && (be == 0 || le > be * 3) && bytes.starts_with(&[b'[', 0]) {
         Some("UTF-16LE")
-    } else if be >= 4 && le == 0 && bytes.starts_with(&[0, b'[']) {
+    } else if be >= 4 && (le == 0 || be > le * 3) && bytes.starts_with(&[0, b'[']) {
         Some("UTF-16BE")
     } else {
         None
     }
-}
-
-pub fn export(path: &Path, text: &str, encoding: &str) -> Result<()> {
-    let bytes = encode_for_export(text, encoding)?;
-    let temp = Temporary(sibling_temp(path));
-    fs::write(&temp.0, bytes)?;
-    replace(&temp.0, path)
 }
 
 pub fn encode_for_export(text: &str, encoding: &str) -> Result<Vec<u8>> {
@@ -401,59 +384,16 @@ pub fn encode_for_export(text: &str, encoding: &str) -> Result<Vec<u8>> {
 }
 
 pub fn transform(text: &str, operation: &str, args: &Value) -> Result<String> {
-    let timestamp = Regex::new(r"\[(\d{1,4}):(\d{2})(?:[.:](\d{1,3}))?\]").unwrap();
     match operation {
-        "shift" => {
-            let offset = args["offset_ms"].as_i64().unwrap_or(0);
-            Ok(timestamp
-                .replace_all(text, |caps: &regex::Captures| {
-                    let millis = parse_stamp(caps).saturating_add(offset).max(0);
-                    stamp(millis)
-                })
-                .into_owned())
-        }
-        "remove_timestamps" => Ok(timestamp.replace_all(text, "").into_owned()),
-        "normalize_timestamps" => {
-            // Expand multiple timestamps, sort stably, retain header and untimed lines.
-            let mut timed = Vec::new();
-            let mut untimed = Vec::new();
-            for line in text.lines() {
-                let stamps: Vec<i64> = timestamp
-                    .captures_iter(line)
-                    .map(|c| parse_stamp(&c))
-                    .collect();
-                if stamps.is_empty() {
-                    untimed.push(line.to_owned());
-                    continue;
-                }
-                let body = timestamp.replace_all(line, "").to_string();
-                for time in stamps {
-                    timed.push((time, body.clone()));
-                }
-            }
-            timed.sort_by_key(|(time, _)| *time);
-            untimed.extend(
-                timed
-                    .into_iter()
-                    .map(|(time, body)| format!("{}{body}", stamp(time))),
-            );
-            Ok(untimed.join("\n"))
-        }
-        "remove_blank_lines" => Ok(text
-            .lines()
-            .filter(|line| !timestamp.replace_all(line, "").trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")),
-        "remove_headers" => {
-            let header =
-                Regex::new(r"(?i)^\s*\[(ar|al|ti|au|by|offset|re|ve|length|id):[^\]]*\]\s*$")
-                    .unwrap();
-            Ok(text
-                .lines()
-                .filter(|line| !header.is_match(line))
-                .collect::<Vec<_>>()
-                .join("\n"))
-        }
+        "shift"
+        | "normalize_timestamps"
+        | "remove_timestamps"
+        | "remove_blank_lines"
+        | "remove_headers" => crate::lyrics_timeline::rewrite(
+            text,
+            operation,
+            args["offset_ms"].as_i64().unwrap_or(0),
+        ),
         "replace" => replace_text(text, args),
         _ => Err(Error::new(
             "operation",
@@ -487,9 +427,18 @@ pub fn find(text: &str, args: &Value) -> Result<Value> {
     let mut matches = Vec::new();
     // Bound output even for a zero-width regex on a large lyric. Ranges use
     // UTF-16 code units so they map directly to the Windows text editor.
-    for (index, found) in matcher.find_iter(text).take(10_001).enumerate() {
-        if index == 10_000 {
-            return Ok(serde_json::json!({"matches":matches,"truncated":true}));
+    let start_index = match args.get("start_index") {
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| Error::new("argument", "起始匹配序号必须是非负整数"))?,
+        None => 0,
+    };
+    let mut total = 0usize;
+    for (index, found) in matcher.find_iter(text).enumerate() {
+        total = index + 1;
+        if index < start_index || matches.len() >= 10_000 {
+            continue;
         }
         position_utf16 += text[start..found.start()].encode_utf16().count();
         let length_utf16 = found.as_str().encode_utf16().count();
@@ -499,7 +448,10 @@ pub fn find(text: &str, args: &Value) -> Result<Value> {
         start = found.end();
         position_utf16 += length_utf16;
     }
-    Ok(serde_json::json!({"matches":matches,"truncated":false}))
+    let end = start_index.saturating_add(matches.len());
+    Ok(
+        serde_json::json!({"matches":matches,"start_index":start_index,"total":total,"truncated":end<total,"next_index":(end<total).then_some(end)}),
+    )
 }
 
 fn replace_text(text: &str, args: &Value) -> Result<String> {
@@ -533,27 +485,6 @@ fn replace_text(text: &str, args: &Value) -> Result<String> {
     }
     output.push_str(&text[range.end()..]);
     Ok(output)
-}
-
-fn parse_stamp(caps: &regex::Captures) -> i64 {
-    let minutes = caps[1].parse::<i64>().unwrap_or(0);
-    let seconds = caps[2].parse::<i64>().unwrap_or(0);
-    let fraction = caps.get(3).map(|v| v.as_str()).unwrap_or("0");
-    let value = fraction.parse::<i64>().unwrap_or(0)
-        * match fraction.len() {
-            1 => 100,
-            2 => 10,
-            _ => 1,
-        };
-    minutes * 60000 + seconds * 1000 + value
-}
-fn stamp(millis: i64) -> String {
-    format!(
-        "[{:02}:{:02}.{:03}]",
-        millis / 60000,
-        (millis / 1000) % 60,
-        millis % 1000
-    )
 }
 
 #[cfg(test)]

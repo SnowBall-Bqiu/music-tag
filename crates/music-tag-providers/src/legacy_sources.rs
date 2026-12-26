@@ -143,8 +143,20 @@ struct CachedSong {
 static CACHE: OnceLock<Mutex<Vec<CachedSong>>> = OnceLock::new();
 
 async fn cache_song(song: SearchResult, duration_ms: u64, completeness: Completeness) {
+    let bytes = super::response_cache::song_bytes(&song);
+    const BUDGET: usize = 8 * 1024 * 1024;
+    if bytes > BUDGET {
+        return;
+    }
     let mut entries = CACHE.get_or_init(|| Mutex::new(Vec::new())).lock().await;
     entries.retain(|entry| entry.time.elapsed() < Duration::from_secs(600));
+    let mut total = entries
+        .iter()
+        .map(|c| super::response_cache::song_bytes(&c.song))
+        .sum::<usize>();
+    while total + bytes > BUDGET {
+        total -= super::response_cache::song_bytes(&entries.remove(0).song);
+    }
     if let Some(entry) = entries
         .iter_mut()
         .find(|entry| entry.song.provider == song.provider && entry.song.id == song.id)
@@ -412,17 +424,16 @@ fn apply_kugou_lyrics(song: &mut SearchResult, root: &Value, needs: LyricNeeds) 
             .translated_lyrics
             .as_deref()
             .is_none_or(|text| text.trim().is_empty())
+        && let Some(translations) = root.pointer("/data/landata").and_then(Value::as_array)
     {
-        if let Some(translations) = root.pointer("/data/landata").and_then(Value::as_array) {
-            song.translated_lyrics = translations
-                .iter()
-                .filter(|item| number(item, &["type"]) == Some(1))
-                .find_map(|item| {
-                    song.lyrics.as_deref().and_then(|original| {
-                        kugou_translation(original, &string(item, &["content"]))
-                    })
-                });
-        }
+        song.translated_lyrics = translations
+            .iter()
+            .filter(|item| number(item, &["type"]) == Some(1))
+            .find_map(|item| {
+                song.lyrics
+                    .as_deref()
+                    .and_then(|original| kugou_translation(original, &string(item, &["content"])))
+            });
     }
 }
 
@@ -631,7 +642,7 @@ async fn details_kuwo(
     Ok(ProviderResponse::complete(song))
 }
 
-fn lastfm_key(key: Option<&str>) -> ProviderResult<&str> {
+pub(super) fn lastfm_key(key: Option<&str>) -> ProviderResult<&str> {
     key.map(str::trim)
         .filter(|key| {
             !key.is_empty() && key.len() <= 128 && key.bytes().all(|c| c.is_ascii_alphanumeric())
@@ -641,7 +652,7 @@ fn lastfm_key(key: Option<&str>) -> ProviderResult<&str> {
                 .into(),
         )
 }
-async fn lastfm_json(
+pub(super) async fn lastfm_json(
     client: &Client,
     method: &str,
     params: &[(&str, &str)],

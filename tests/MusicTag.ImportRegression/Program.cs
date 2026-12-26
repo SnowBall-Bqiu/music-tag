@@ -29,7 +29,7 @@ if (!OperatingSystem.IsWindows())
     ("window, update, naming and filter preferences survive reopening settings", DesktopPreferencesRoundtrip)
 ];
 
-cases = [.. cases, .. OnlineRegression.Cases, .. MatchReviewRegression.Cases, .. ConfirmedFixRegression.Cases];
+cases = [.. cases, .. OnlineRegression.Cases, .. MatchReviewRegression.Cases, .. ConfirmedFixRegression.Cases, .. AuditRegression.Cases];
 int failed = 0;
 foreach (var test in cases)
 {

@@ -18,7 +18,6 @@ public sealed partial class MainViewModel
     public bool SearchKuwo { get; set; }
     public bool SearchLastFm { get; set; }
     public bool SearchVgmdb { get; set; }
-    public string LastFmApiKey { get; set; } = "";
     public bool AlwaysShowTrayIcon { get; set; }
     public bool MinimizeToTray { get; set; }
     public string Language { get; set; } = "zh-CN";
@@ -66,8 +65,9 @@ public sealed partial class MainViewModel
     public async Task AddAudioPicturesAsync(IEnumerable<Picture> pictures)
     {
         var added = pictures.ToArray();
-        foreach (var picture in added) Pictures.Add(picture);
         if (added.Length == 0) return;
+        PreparePictureAddition();
+        foreach (var picture in added) Pictures.Add(picture);
         PicturesEdited = true;
         await PreviewCoverAsync(added[0]);
         SetStatus("已加入 {0} 张封面，保存标签后生效。", added.Length);
@@ -83,6 +83,7 @@ public sealed partial class MainViewModel
         var succeeded = result.Succeeded.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (succeeded.Count > 0)
         {
+            InvalidateMatchesForPaths(succeeded);
             _library.RemoveAll(f => succeeded.Contains(f.Path));
             var remaining = _selection.Where(f => !succeeded.Contains(f.Path)).ToArray();
             ApplyFilter();
@@ -100,7 +101,7 @@ public sealed partial class MainViewModel
     {
         InvalidateTagPreviews();
         if (!HasSelection) throw new InvalidOperationException("请先选择要提取标签的音乐。");
-        await PreviewTagsCoreAsync("filename_tags_preview", new { paths = _selection.Select(f => f.Path).ToArray(), pattern, regex, groups });
+        await PreviewTagsCoreAsync("filename_tags_preview", new { paths = _selection.Select(f => f.Path).ToArray(), pattern, regex, groups, versioned_preview = true });
     });
 
     public async Task PreviewTagTransformAsync(string[] fields, string operation, string find, string replacement, bool regex) => await RunAsync("正在生成标签处理预览…", async () =>
@@ -108,13 +109,13 @@ public sealed partial class MainViewModel
         InvalidateTagPreviews();
         if (!HasSelection) throw new InvalidOperationException("请先选择音乐文件。");
         if (fields.Length == 0) throw new InvalidOperationException("请选择需要处理的标签字段。");
-        await PreviewTagsCoreAsync("tags_transform_preview", new { paths = _selection.Select(f => f.Path).ToArray(), fields, operation, find, replacement, regex });
+        await PreviewTagsCoreAsync("tags_transform_preview", new { paths = _selection.Select(f => f.Path).ToArray(), fields, operation, find, replacement, regex, versioned_preview = true });
     });
 
     private void SetTagPreviews(List<TagChangePreview> items)
     {
         TagPreviews.Clear();
-        foreach (var item in items) { item.Selected = string.IsNullOrEmpty(item.Error) && item.Updates.Count > 0; TagPreviews.Add(item); }
+        foreach (var item in items) { item.Selected = item.CanApply; TagPreviews.Add(item); }
         SetStatus("生成 {0} 项预览，{1} 项无法处理。检查后勾选应用。", items.Count, items.Count(i => !string.IsNullOrEmpty(i.Error)));
     }
 
@@ -130,22 +131,20 @@ public sealed partial class MainViewModel
         InvalidateRenamePreview();
         if (!HasSelection) throw new InvalidOperationException("请先选择音乐文件。");
         var preview = CaptureToolPreview(_renamePreviewGeneration);
-        var items = await _core.ExecuteAsync<List<RenameItem>>("filename_transform_preview", new { paths = preview.Paths, operation });
+        var items = await _core.ExecuteAsync<List<RenameItem>>("filename_transform_preview", new { paths = preview.Paths, operation, sidecars = RenameSidecars, versioned_preview = true });
         if (!IsToolPreviewCurrent(preview, _renamePreviewGeneration)) { Status = "预览已失效，请重新生成并核对后应用。"; return; }
         _renamePreview = preview;
-        foreach (var item in items) RenameItems.Add(item);
+        foreach (var item in items) { item.Selected = item.CanApply; RenameItems.Add(item); }
         SetStatus("生成 {0} 项文件名转换预览，请核对后应用。", items.Count);
     });
 
     public async Task ApplyTagPreviewsAsync() => await RunAsync("正在备份并应用标签处理…", async () =>
     {
-        var items = TagPreviews.Where(i => i.Selected && string.IsNullOrEmpty(i.Error) && i.Updates.Count > 0).ToArray();
+        var items = TagPreviews.Where(i => i.Selected && i.CanApply).ToArray();
         RequireToolPreview(_tagPreview, _tagPreviewGeneration, items.Select(item => item.Path));
         if (items.Length == 0) throw new InvalidOperationException("请先预览并选择需要应用的项。");
         EnsureKnownFileState(items.Select(i => i.Path));
-        var payload = items.Select(i => i.SourceVersion is { } version
-            ? (object)new { path = i.Path, updates = i.Updates, source_version = version }
-            : new { path = i.Path, updates = i.Updates }).ToArray();
+        var payload = items.Select(i => new { path = i.Path, updates = i.Updates, source_version = i.SourceVersion }).ToArray();
         var result = await _core.ExecuteAsync<BatchResult>("tags_apply", new { items = payload, keep_modified_time = KeepModifiedTime, id3v2_version = Id3VersionIndex == 0 ? 3 : 4 });
         ReportBatch(result, "标签处理");
         var succeeded = result.Succeeded.Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -159,7 +158,7 @@ public sealed partial class MainViewModel
         {
             var field = Fields.Append(LyricField).FirstOrDefault(f => f.Key.Equals(pair.Key, StringComparison.OrdinalIgnoreCase));
             if (field is null) continue;
-            field.Value = string.Join(pair.Key == "LYRICS" ? Environment.NewLine : "; ", pair.Value);
+            field.SetValues(pair.Value);
             field.Mode = 1;
         }
         OnPropertyChanged(nameof(Lyrics)); OnPropertyChanged(nameof(LyricsMode));
@@ -171,7 +170,7 @@ public sealed partial class MainViewModel
         if (!HasSelection) throw new InvalidOperationException("请选择需要归档的音乐。");
         if (string.IsNullOrWhiteSpace(destination)) throw new InvalidOperationException("请选择目标目录。");
         var preview = CaptureToolPreview(_organizePreviewGeneration);
-        var items = await _core.ExecuteAsync<List<RenameItem>>("organize_preview", new { paths = preview.Paths, destination, pattern, include_sidecars = includeSidecars });
+        var items = await _core.ExecuteAsync<List<RenameItem>>("organize_preview", new { paths = preview.Paths, destination, pattern, include_sidecars = includeSidecars, versioned_preview = true });
         if (!IsToolPreviewCurrent(preview, _organizePreviewGeneration)) { Status = "预览已失效，请重新生成并核对后应用。"; return; }
         _organizePreview = preview;
         _organizePreviewDestination = destination;
@@ -188,14 +187,15 @@ public sealed partial class MainViewModel
             throw new InvalidOperationException("预览已失效，请重新生成并核对后应用。");
         if (items.Length == 0) throw new InvalidOperationException("请先生成预览并勾选可应用的项。");
         EnsureKnownFileState(items.Select(i => i.From));
-        var result = await _core.ExecuteAsync<BatchResult>("organize_apply", new { items = items.Select(i => new { from = i.From, to = i.To }).ToArray(), include_sidecars = includeSidecars });
+        var result = await _core.ExecuteAsync<BatchResult>("organize_apply", new { items, include_sidecars = includeSidecars });
         ReportBatch(result, "目录归档");
         var succeeded = result.Succeeded.Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var item in items.Where(i => succeeded.Contains(i.From) || succeeded.Contains(i.To)))
         {
+            InvalidateMatchesForPaths([item.From]);
             _library.RemoveAll(f => f.Path.Equals(item.From, StringComparison.OrdinalIgnoreCase));
             item.Selected = false;
-            try { _library.Add(await _core.ExecuteAsync<AudioFile>("read", new { path = item.To })); }
+            try { await AddMovedFileAsync(item.To); }
             catch (Exception ex) { OperationDetails.Add(item.To + "：" + L10n.ExceptionMessage(ex)); }
         }
         ApplyFilter(); if (result.Uncertain.Count == 0) await SelectAsync([]);

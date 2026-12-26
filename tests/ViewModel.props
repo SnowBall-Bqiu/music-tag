@@ -1,0 +1,23 @@
+<Project>
+  <ItemGroup>
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../crates/music-tag-core/src/columns.json" WithCulture="false" LogicalName="Riffden.Columns.json" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/L10n.en.json" WithCulture="false" LogicalName="MusicTag.WinUI.L10n.en.json" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/L10n.cs" Link="Production/L10n.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/LocalizedErrors.cs" Link="Production/LocalizedErrors.cs" />
+    <!-- Compile the production call layer: never copy its import implementation. -->
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/AgentRequestLedger.cs" Link="Production/AgentRequestLedger.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/MainViewModel.SaveProgress.cs" Link="Production/MainViewModel.SaveProgress.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/MainViewModel.cs" Link="Production/MainViewModel.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/MainViewModel.AgentEditor.cs" Link="Production/MainViewModel.AgentEditor.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/BatchToolsViewModel.cs" Link="Production/BatchToolsViewModel.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/ToolPreviewValidity.cs" Link="Production/ToolPreviewValidity.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/SourceComposition.cs" Link="Production/SourceComposition.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/LocalizedStatusViewModel.cs" Link="Production/LocalizedStatusViewModel.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/PendingRecoveryViewModel.cs" Link="Production/PendingRecoveryViewModel.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/Models.cs" Link="Production/Models.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/OnlineApplicationOptions.cs" Link="Production/OnlineApplicationOptions.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/MatchReviewModels.cs" Link="Production/MatchReviewModels.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/MatchReviewViewModel.cs" Link="Production/MatchReviewViewModel.cs" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+  </ItemGroup>
+</Project>

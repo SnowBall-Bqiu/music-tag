@@ -437,7 +437,8 @@ fn refuses_overwriting_external_changes_and_readonly_files() {
     .unwrap();
     assert_eq!(result["error"]["code"], "file_changed");
     assert_eq!(fs::read(&file).unwrap(), data);
-    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    let original_permissions = fs::metadata(&file).unwrap().permissions();
+    let mut permissions = original_permissions.clone();
     permissions.set_readonly(true);
     fs::set_permissions(&file, permissions).unwrap();
     let result = call(
@@ -447,10 +448,5 @@ fn refuses_overwriting_external_changes_and_readonly_files() {
     );
     assert_eq!(result["failed"][0]["code"], "readonly");
     assert_eq!(fs::read(&file).unwrap(), data);
-    #[cfg(windows)]
-    {
-        let mut permissions = fs::metadata(&file).unwrap().permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(&file, permissions).unwrap();
-    }
+    fs::set_permissions(&file, original_permissions).unwrap();
 }

@@ -6,6 +6,7 @@
 //! - PreDeleteItem refuses an operation without TSF_DELETE_RECYCLE_IF_POSSIBLE.
 //! - PostDeleteItem must supply the resulting Recycle Bin shell item to succeed.
 //! - A missing original without that confirmation is uncertain and stops the batch.
+//!
 //! Microsoft documentation:
 //! https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags
 //! https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperationprogresssink-predeleteitem
@@ -206,7 +207,7 @@ mod windows {
                 && self.size_high == other.size_high
                 && self.size_low == other.size_low
                 && self.modified == other.modified
-                && other.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && other.attributes & (FILE_ATTRIBUTE_REPARSE_POINT | 0x1) == 0
         }
     }
     fn information(file: &File) -> Result<FileInfo> {
@@ -317,6 +318,7 @@ mod windows {
         }
         let handle = open_shared(&path)?;
         let identity = information(&handle)?;
+        crate::files::validate_mutable_audio(&path)?;
         if identity.attributes & (FILE_ATTRIBUTE_REPARSE_POINT | 0x10) != 0 {
             return Err(Error::new("recycle", "文件不是可安全回收的普通文件"));
         }
@@ -334,12 +336,17 @@ mod windows {
         let mut failed = Vec::new();
         let mut uncertain = Vec::new();
         let mut seen = HashSet::new();
+        let mut skipped = Vec::new();
         let progress = crate::progress::Scope::new("recycle", Some(paths.len()));
         for raw in paths {
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
             let _item = progress.item(raw);
+            if !seen.insert(crate::store::path_key(raw)) {
+                skipped.push(json!({"path":raw,"status":"duplicate","code":"duplicate","message":"本批次已处理相同路径"}));
+                continue;
+            }
             let spec = match prepare(raw) {
                 Ok(spec) => spec,
                 Err(error) => {
@@ -347,9 +354,6 @@ mod windows {
                     continue;
                 }
             };
-            if !seen.insert(spec.display.to_lowercase()) {
-                continue;
-            }
             match recycle_one(&spec, cancelled) {
                 Ok(Outcome::Recycled) => succeeded.push(json!(spec.display)),
                 Ok(Outcome::Failed(message)) => {
@@ -363,7 +367,7 @@ mod windows {
             }
         }
         Ok(
-            json!({"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"cancelled":cancelled.load(Ordering::Relaxed)}),
+            json!({"succeeded":succeeded,"skipped":skipped,"failed":failed,"uncertain":uncertain,"cancelled":cancelled.load(Ordering::Relaxed)}),
         )
     }
     enum Outcome {
@@ -575,8 +579,8 @@ mod windows {
         post_move: reject_post_move,
         pre_copy: reject_move,
         post_copy: reject_post_move,
-        pre_delete: pre_delete,
-        post_delete: post_delete,
+        pre_delete,
+        post_delete,
         pre_new: reject_name,
         post_new: reject_post_new,
         progress: sink_progress,

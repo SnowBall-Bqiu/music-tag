@@ -13,7 +13,7 @@ public sealed partial class MainViewModel
         { Field = export.Field, Text = export.Text, Overwrite = export.Overwrite, Picture = export.Picture is null ? null : ReviewClone(export.Picture) }).ToList();
     private static AudioFile ReviewClone(AudioFile file) => new()
     {
-        Path = file.Path, Name = file.Name, Format = file.Format, DurationMs = file.DurationMs, Bitrate = file.Bitrate,
+        Path = file.Path, SourceVersion = file.SourceVersion, Name = file.Name, Format = file.Format, DurationMs = file.DurationMs, Bitrate = file.Bitrate,
         SampleRate = file.SampleRate, Channels = file.Channels, BitsPerSample = file.BitsPerSample, IsVideo = file.IsVideo,
         HasPicture = file.HasPicture, PictureCount = file.PictureCount,
         Tags = file.Tags.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.OrdinalIgnoreCase),
@@ -36,6 +36,7 @@ public sealed partial class MainViewModel
         await RunAsync("正在准备逐曲复核资料…", async () =>
         {
             if (!Matches.Contains(match) || match.Candidate is null) throw new InvalidOperationException("所选匹配项已变化，请重新选择。");
+            if (match.Retry is not null) throw new InvalidOperationException("此曲还有旁挂文件待重试。请先重试保存或重新匹配，再开始新的复核。");
             string path = match.Path;
             long revision = match.ReviewRevision;
             string candidateKey = ReviewCandidateKey(match.Candidate);
@@ -45,15 +46,16 @@ public sealed partial class MainViewModel
             bool Current() => !_cancelRequested && Matches.Contains(match) && match.ReviewRevision == revision
                 && match.Path.Equals(path, StringComparison.OrdinalIgnoreCase) && ReviewCandidateKey(match.Candidate) == candidateKey
                 && ReviewOptionsKey(options) == optionsKey;
-            var original = await _core.ExecuteAsync<AudioFile>("read", new { path });
+            var original = await _core.ExecuteAsync<AudioFile>("read", new { path, versioned_preview = true });
             if (!Current()) return;
+            if (match.SourceVersion is not null && original.SourceVersion != match.SourceVersion)
+                throw new CoreException("stale_preview", "本地文件已变化，请重新匹配。");
             original = ReviewClone(original);
             var existing = new Dictionary<string, string[]>(original.Tags, StringComparer.OrdinalIgnoreCase);
-            string localTitle = SearchUseFilename || string.IsNullOrWhiteSpace(original.Tag("TITLE"))
-                ? System.IO.Path.GetFileNameWithoutExtension(path) : original.Tag("TITLE");
+            string localTitle = System.IO.Path.GetFileNameWithoutExtension(path);
             var preview = await _core.ExecuteAsync<OnlinePreviewResponse>("online_preview", new
             {
-                candidate, existing, local_title = localTitle, has_cover = original.Pictures.Count > 0,
+                path, source_version = original.SourceVersion, candidate, existing, local_title = localTitle, has_cover = original.Pictures.Count > 0,
                 field_options = configuration.FieldOptions(), lyric_translation_mode = configuration.LyricTranslationMode,
                 lyric_cleanup = configuration.LyricCleanup(),
                 network_concurrency = configuration.NetworkConcurrency, skip_instrumental_lyrics = configuration.SkipInstrumentalLyrics,
@@ -68,8 +70,14 @@ public sealed partial class MainViewModel
                 finalTags[pair.Key] = [.. pair.Value];
             }
             var cover = configuration.Field("COVER");
-            var finalPictures = cover.WritesTag && preview.Pictures is { Count: > 0 } && (cover.Overwrite || original.Pictures.Count == 0)
-                ? ReviewClone(preview.Pictures) : ReviewClone(original.Pictures);
+            var finalPictures = ReviewClone(original.Pictures);
+            if (cover.WritesTag && preview.Pictures is { Count: > 0 } && (cover.Overwrite || original.Pictures.Count == 0))
+            {
+                int front = finalPictures.FindIndex(p => p.PictureType == 3);
+                if (front < 0 && finalPictures.Count > 0 && original.Format.ToUpperInvariant() is "MP4" or "M4A") front = 0;
+                if (front >= 0) finalPictures.RemoveAt(front);
+                finalPictures.InsertRange(0, ReviewClone(preview.Pictures));
+            }
             var exports = ReviewClone(preview.Exports.Where(export => configuration.Fields.Any(field => field.Key == export.Field && field.WritesFile)).ToList());
             string finalLyrics = exports.FirstOrDefault(export => export.Field == "LYRICS")?.Text ?? ReviewLyrics(finalTags);
             var comparisons = original.Tags.Keys.Union(finalTags.Keys, StringComparer.OrdinalIgnoreCase).Union(["LYRICS"], StringComparer.OrdinalIgnoreCase).OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
@@ -82,6 +90,7 @@ public sealed partial class MainViewModel
                 }).ToList();
             var session = new MatchReviewSession
             {
+                Prepared = preview.ReviewId is not null ? preview : null,
                 Match = match, MatchRevision = revision, CandidateSnapshot = candidateKey, Candidate = candidate,
                 SourceOptions = options, OptionsSnapshot = optionsKey,
                 CombineSources = combineSources,
@@ -125,7 +134,7 @@ public sealed partial class MainViewModel
                 observedFields.Clear();
             };
             prepared = session;
-            Status = "复核资料已准备；确认只会暂存歌词，不会写入文件。";
+            Status = "复核资料已准备。确认后将暂存本次所见的标签、歌词和封面，应用匹配时才写入。";
         });
         return prepared;
     }
@@ -137,7 +146,7 @@ public sealed partial class MainViewModel
         var timeline = await _core.ExecuteAsync<MatchReviewTimeline>("lyrics_timeline", new { text });
         if (honorCancellation && _cancelRequested || !ReviewIsCurrent(session) || revision != (source ? session.SourceRevision : session.TextRevision)) return;
         var rows = source ? session.SourceRows : session.Rows;
-        rows.Clear(); foreach (var line in timeline.Lines) rows.Add(line);
+        rows.ReplaceRows(timeline.Lines);
         foreach (string warning in timeline.Warnings) if (!session.Warnings.Contains(warning)) session.Warnings.Add(warning);
     }
 
@@ -210,12 +219,17 @@ public sealed partial class MainViewModel
     public bool CommitMatchReview(MatchReviewSession session)
     {
         if (IsBusy || !ReviewIsCurrent(session)) { Error = "所选匹配项已变化，请重新打开复核。"; return false; }
-        if (!session.LyricsChanged) { Status = "复核内容未修改，原匹配写入策略保持不变。"; return true; }
-        if (!session.Options.Field("LYRICS").Enabled) { Error = "请先在自动匹配配置中启用歌词，再确认复核修改。"; return false; }
-        if (session.CurrentLyrics.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(session.CurrentLyrics) > 2_097_152)
-        { Error = "复核歌词不能包含空字符或超过 2 MB。"; return false; }
-        session.Match.ReviewedLyrics = session.CurrentLyrics;
-        Status = "复核歌词已暂存到当前歌曲；应用匹配后才会写入文件。";
+        if (session.LyricsChanged)
+        {
+            if (!session.Options.Field("LYRICS").Enabled) { Error = "请先在自动匹配配置中启用歌词，再确认复核修改。"; return false; }
+            if (session.CurrentLyrics.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(session.CurrentLyrics) > 2_097_152)
+            { Error = "复核歌词不能包含空字符或超过 2 MB。"; return false; }
+            session.Match.ReviewedLyrics = session.CurrentLyrics;
+        }
+        // A cancelled or rejected second review must leave the last approved response intact.
+        session.Match.SourceVersion = session.Original.SourceVersion;
+        session.Match.Reviewed = session.Prepared;
+        Status = session.LyricsChanged ? "复核歌词已暂存到当前歌曲；应用匹配后才会写入文件。" : "已暂存本次复核的内容，未改动的歌词仍按原写入策略处理。";
         return true;
     }
 }

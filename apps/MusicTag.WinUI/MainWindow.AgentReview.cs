@@ -70,7 +70,7 @@ public sealed partial class MainWindow
                 await EnsureAgentReviewSurfaceAsync("search");
                 await PrepareAgentDraftAsync(args, changingSelection: false, editing: true);
                 token.ThrowIfCancellationRequested();
-                await ViewModel.ApplySearchAsync(result, AgentApplicationOptions(ViewModel.SearchApplicationOptions, args), ReviewBool(args, "combine_sources") ?? false);
+                await ViewModel.ApplySearchAsync(result, AgentApplicationOptions(ViewModel.SearchApplicationOptions, args), ReviewBool(args, "combine_sources") ?? ViewModel.SearchApplicationOptions.CombineSources);
                 CheckAgentReviewResult(token);
                 CloseAgentReviewSurface();
                 Activate();
@@ -238,7 +238,7 @@ public sealed partial class MainWindow
                     ReviewBool(args, "enabled"), token);
 
             default:
-                throw new AgentException("command", $"桌面端不支持命令 {command}。");
+                throw new AgentException("command", L10n.F("桌面端不支持命令 {0}。", command));
         }
     }
 
@@ -251,9 +251,9 @@ public sealed partial class MainWindow
         await EnsureAgentReviewSurfaceAsync("match");
         var result = RequireAgentPayload(await ViewModel.PreviewMatchesAsync(ReviewStrings(args, "providers"), options.NetworkConcurrency), token);
         var response = JsonNode.Parse(result.GetRawText())!.AsObject();
-        if (response["cancelled"]?.GetValue<bool>() == true || (response["matches"] is JsonArray { Count: 0 } && response["errors"] is JsonArray { Count: > 0 }))
+        if (response["cancelled"]?.GetValue<bool>() == true || (response["matches"] is JsonArray rows && !rows.Any(row => row?["candidate"] is not null)))
             return response;
-        _agentMatchPreview = new(Guid.NewGuid().ToString("N"), ViewModel.Matches.ToArray(), options, ReviewBool(args, "combine_sources") ?? false);
+        _agentMatchPreview = new(Guid.NewGuid().ToString("N"), ViewModel.Matches.ToArray(), options, ReviewBool(args, "combine_sources") ?? options.CombineSources);
         _agentFocusedMatch = ViewModel.Matches.FirstOrDefault();
         response["preview"] = _agentMatchPreview.Id;
         response["matches"] = JsonSerializer.SerializeToNode(_agentMatchPreview.Matches.Select(AgentMatchSummary), CoreClient.JsonOptions);
@@ -293,8 +293,8 @@ public sealed partial class MainWindow
 
     private static object AgentMatchSummary(BatchMatch match) => new
     {
-        track = match.Path, match.Path, match.Query, match.Candidate, match.Score, match.Selected,
-        match.Alternatives, reviewed = match.HasReviewedLyrics
+        track = match.Path, match.Path, match.SourceVersion, match.Query, match.Candidate, match.Score, match.Selected, match.AutoSelect,
+        match.Alternatives, reviewed = match.HasReviewedLyrics || match.Reviewed is not null
     };
 
     private BatchMatch ResolveAgentMatch(AgentMatchPreview preview, JsonObject args)
@@ -401,7 +401,7 @@ public sealed partial class MainWindow
                 });
             }
         var options = AgentApplicationOptions(ViewModel.AutoMatchOptions, args);
-        bool combine = ReviewBool(args, "combine_sources") ?? false;
+        bool combine = ReviewBool(args, "combine_sources") ?? options.CombineSources;
         if (_agentMatchPreview is { UseSuppliedLyrics: true, Matches: [var previousMatch] } previous &&
             AgentReviewSamePath(previousMatch.Path, path) && ViewModel.Matches.SequenceEqual(previous.Matches) &&
             previous.CombineSources == combine && JsonNode.DeepEquals(previous.Options.ToSettings(), options.ToSettings()) &&
@@ -511,8 +511,8 @@ public sealed partial class MainWindow
                 throw new AgentException("online_options", "未知的译文简繁转换选项。");
             foreach (string key in new[] { "normalize_timestamps", "remove_timestamps", "remove_blank_lines", "remove_headers" })
                 if (cleanup[key] is not null && ReviewBool(cleanup, key) is null)
-                    throw new AgentException("online_options", $"歌词清理选项 {key} 必须是布尔值。");
-            settings["lyric_cleanup"] = cleanup.DeepClone();
+                    throw new AgentException("online_options", L10n.F("歌词清理选项 {0} 必须是布尔值。", key));
+            foreach (var (name, value) in cleanup) settings["lyric_cleanup"]![name] = value?.DeepClone();
         }
         if (args["field_options"] is JsonObject supplied)
         {
@@ -520,10 +520,10 @@ public sealed partial class MainWindow
             foreach (var (key, value) in supplied)
             {
                 var field = defaults.Fields.FirstOrDefault(field => field.Key == key);
-                if (field is null || value is not JsonObject row) throw new AgentException("online_options", $"未知或无效的在线应用字段：{key}。");
+                if (field is null || value is not JsonObject row) throw new AgentException("online_options", L10n.F("未知或无效的在线应用字段：{0}。", key));
                 string mode = ReviewText(row, "write_mode") ?? "tag";
                 if (mode != "tag" && (!field.SupportsFile || mode is not ("file" or "both")))
-                    throw new AgentException("online_options", $"字段 {key} 不支持写入方式 {mode}。");
+                    throw new AgentException("online_options", L10n.F("字段 {0} 不支持写入方式 {1}。", key, mode));
                 normalized[key] = new JsonObject { ["enabled"] = ReviewBool(row, "enabled") ?? true,
                     ["write_mode"] = mode, ["overwrite"] = ReviewBool(row, "overwrite") ?? false };
             }
@@ -617,7 +617,7 @@ public sealed partial class MainWindow
     {
         var window = new Window { Title = $"AI · {title}" };
         var stack = new StackPanel { Spacing = 9, Padding = new Thickness(16) };
-        var stop = new Button { Content = "停止 AI" };
+        var stop = new Button { Content = L10n.T("停止 AI") };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         var progress = new ProgressRing { Width = 20, Height = 20 };
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };

@@ -35,21 +35,26 @@ FROM source AS cli
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,id=riffden-linux-amd64,sharing=locked \
     cargo build --release --locked --jobs "$JOBS" --bin music-tag-cli && \
-    install -Dm755 target/release/music-tag-cli /out/music-tag-cli
+    install -Dm755 target/release/music-tag-cli /out/music-tag-cli && \
+    cargo tree --offline --workspace --locked --edges normal --prefix none --format '{p} | {l}' > /tmp/tree && \
+    (echo 'Rust dependencies (including proc macros)' && sed '/^music-tag-/d; s/ (\*)$//' /tmp/tree | LC_ALL=C sort -u) > /out/DEPENDENCIES.txt && \
+    test -s /out/DEPENDENCIES.txt
 
 FROM source AS tests
 COPY --from=bridge /deps/bridge-build/libmusic_tag_native.so /deps/libmusic_tag_native.so
 COPY --from=bridge /deps/taglib-2.3.2/tests/data /deps/fixtures
-ENV MUSIC_TAG_NATIVE_PATH=/deps/libmusic_tag_native.so MUSIC_TAG_TAGLIB_FIXTURES=/deps/fixtures
+ENV MUSIC_TAG_NATIVE_PATH=/deps/libmusic_tag_native.so MUSIC_TAG_TAGLIB_FIXTURES=/deps/fixtures RIFFDEN_CREDENTIAL_DIR=/tmp/test-credentials
 # Only synthetic audio and the upstream TagLib fixtures are allowed in this build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo fetch --locked --target x86_64-unknown-linux-gnu
+RUN --network=none --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,id=riffden-linux-amd64-tests,sharing=locked \
-    cargo test --locked --jobs "$JOBS" --workspace --no-fail-fast -- \
+    cargo test --offline --locked --jobs "$JOBS" --workspace --no-fail-fast -- \
         --include-ignored --skip four_flac_copies --skip live_search_details_and_artwork
 
 FROM rust:1.96-bookworm AS bundle
 WORKDIR /publish/MusicTag-Linux-x64
-COPY --from=cli /out/music-tag-cli ./
+COPY --from=cli /out/music-tag-cli /out/DEPENDENCIES.txt ./
 COPY --from=tests /deps/libmusic_tag_native.so ./
 COPY --from=bridge /deps/taglib-2.3.2/COPYING.LGPL /deps/taglib-2.3.2/COPYING.MPL /deps/taglib-2.3.2/AUTHORS ./licenses/TagLib/
 COPY --from=bridge /deps/taglib-2.3.2/3rdparty/utfcpp/LICENSE ./licenses/utfcpp/
@@ -57,8 +62,10 @@ COPY --from=bridge /deps/zlib-1.3.2/LICENSE ./licenses/zlib/
 COPY crates/music-tag-core/licenses/opencc-fmmseg/ ./licenses/OpenCC/
 COPY skills/riffden/ ./skills/riffden/
 COPY scripts/linux-usage.md ./README.md
-COPY scripts/test-linux.py scripts/test-portable.py /tests/
-COPY --from=tests /deps/fixtures/lame_cbr.mp3 /tests/fixtures/lame_cbr.mp3
+COPY scripts/THIRD-PARTY-NOTICES.txt ./
+COPY scripts/test-linux.py scripts/test-portable.py scripts/test-protection.py scripts/test-formats.py /tests/
+COPY docs/riffden-audit-repro.py /docs/
+COPY --from=tests /deps/fixtures/ /tests/fixtures/
 COPY crates/music-tag-taglib/tests/fixtures/synthetic.tak /tests/fixtures/synthetic.tak
 WORKDIR /publish
 RUN chmod 755 MusicTag-Linux-x64/music-tag-cli && \
@@ -69,6 +76,11 @@ USER nobody
 RUN --network=none python3 /tests/test-linux.py /publish/MusicTag-Linux-x64.tar.gz /tests/fixtures/synthetic.tak
 RUN --network=none mkdir /tmp/release && tar -xzf MusicTag-Linux-x64.tar.gz -C /tmp/release && \
     python3 /tests/test-portable.py /tmp/release/MusicTag-Linux-x64/music-tag-cli /tests/fixtures/synthetic.tak /tests/fixtures/lame_cbr.mp3
+
+RUN --network=none python3 /tests/test-protection.py /tmp/release/MusicTag-Linux-x64/music-tag-cli /tests/fixtures/synthetic.tak /tests/fixtures/lame_cbr.mp3
+RUN --network=none python3 /docs/riffden-audit-repro.py /tmp/release/MusicTag-Linux-x64/music-tag-cli --strict --during-write --fixtures /tests/fixtures/synthetic.tak /tests/fixtures/lame_cbr.mp3
+
+RUN --network=none python3 /tests/test-formats.py /tmp/release/MusicTag-Linux-x64/music-tag-cli /tests/fixtures /tests/fixtures/synthetic.tak
 
 FROM scratch AS artifacts
 COPY --from=bundle /publish/ /

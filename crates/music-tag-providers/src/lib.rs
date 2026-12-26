@@ -1,5 +1,8 @@
 //! Anonymous metadata queries against four independently maintained services.
 //! Missing lyrics/artwork stay `None`; unavailable services produce explicit errors.
+mod artwork;
+pub use artwork::search_artwork;
+mod flight;
 mod legacy_sources;
 mod network;
 mod response_cache;
@@ -84,10 +87,13 @@ impl SearchLimits {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     pub provider: String,
     pub id: String,
     pub title: String,
     pub artists: Vec<String>,
+    #[serde(default)]
     pub album: String,
     pub year: Option<String>,
     pub track: Option<String>,
@@ -342,7 +348,19 @@ pub async fn search_with_limits(
             }),
         }
     }
+    order_response(&mut response, requested);
     response
+}
+
+fn order_response(response: &mut SearchResponse, providers: &[String]) {
+    let rank = |name: &str| {
+        providers
+            .iter()
+            .position(|p| canonical_provider(p) == Some(name))
+            .unwrap_or(usize::MAX)
+    };
+    response.results.sort_by_key(|row| rank(&row.provider));
+    response.errors.sort_by_key(|row| rank(&row.provider));
 }
 
 async fn search_legacy_selected(
@@ -357,12 +375,17 @@ async fn search_legacy_selected(
         return Ok(vec![]);
     }
     let key = response_cache::Key::search(provider, query, None, lastfm_api_key, limit);
-    if let Some(songs) = response_cache::get(&key).await {
-        return Ok(songs);
-    }
-    let response = legacy_sources::search(client, provider, query, lastfm_api_key, limit).await?;
-    response_cache::put(key, response.value.clone(), response.completeness).await;
-    Ok(response.value)
+    response_cache::SEARCH
+        .run(key.clone(), async {
+            if let Some(songs) = response_cache::get(&key).await {
+                return Ok(songs);
+            }
+            let response =
+                legacy_sources::search(client, provider, query, lastfm_api_key, limit).await?;
+            response_cache::put(key, response.value.clone(), response.completeness).await;
+            Ok(response.value)
+        })
+        .await
 }
 
 async fn search_selected(
@@ -378,11 +401,28 @@ async fn search_selected(
     }
     let key =
         response_cache::Key::search(provider, query, Some(country(itunes_country)), None, limit);
-    if let Some(songs) = response_cache::get(&key).await {
-        return Ok(songs);
-    }
+    response_cache::SEARCH
+        .run(key.clone(), async {
+            if let Some(songs) = response_cache::get(&key).await {
+                return Ok(songs);
+            }
+            let body = song_search_body(client, provider, query, itunes_country, limit).await?;
+            let songs = parse_search(provider, &body, limit)?;
+            response_cache::put(key, songs.clone(), Completeness::Complete).await;
+            Ok(songs)
+        })
+        .await
+}
+
+async fn song_search_body(
+    client: &Client,
+    provider: &str,
+    query: &str,
+    itunes_country: Option<&str>,
+    limit: usize,
+) -> Result<Value, String> {
     let limit_parameter = limit.to_string();
-    let body = match provider {
+    Ok(match provider {
         "musicbrainz" => {
             get_json(
                 client,
@@ -434,10 +474,7 @@ async fn search_selected(
         )
         .await?,
         _ => return Err("不支持的数据源".into()),
-    };
-    let songs = parse_search(provider, &body, limit)?;
-    response_cache::put(key, songs.clone(), Completeness::Complete).await;
-    Ok(songs)
+    })
 }
 
 fn country(value: Option<&str>) -> &str {
@@ -473,21 +510,52 @@ async fn musicbrainz_json(
     url: &str,
     params: &[(&str, &str)],
 ) -> Result<Value, String> {
-    static CACHE: OnceLock<Mutex<Vec<(String, Instant, Value)>>> = OnceLock::new();
+    struct CachedJson {
+        key: String,
+        time: Instant,
+        value: Value,
+        bytes: usize,
+    }
+    static CACHE: OnceLock<Mutex<Vec<CachedJson>>> = OnceLock::new();
+    static PENDING: flight::Flights<String, Value> = flight::Flights::new();
+    const BUDGET: usize = 8 * 1024 * 1024;
     let mut request_url = Url::parse(url).map_err(|e| e.to_string())?;
     request_url
         .query_pairs_mut()
         .extend_pairs(params.iter().copied());
     let key = request_url.to_string();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    {
-        let mut entries = cache.lock().await;
-        entries.retain(|(_, time, _)| time.elapsed() < Duration::from_secs(600));
-        if let Some((_, _, value)) = entries.iter().find(|(cached, _, _)| cached == &key) {
-            return Ok(value.clone());
-        }
-    }
-    let fetched = tokio::time::timeout(Duration::from_secs(22), async {
+    PENDING
+        .run(key.clone(), async {
+            let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+            {
+                let mut entries = cache.lock().await;
+                entries.retain(|e| e.time.elapsed() < Duration::from_secs(600));
+                if let Some(entry) = entries.iter().find(|e| e.key == key) {
+                    return Ok(entry.value.clone());
+                }
+            }
+            let fetched = fetch_musicbrainz_json(client, request_url).await?;
+            let bytes = key.len() + json_weight(&fetched);
+            if bytes <= BUDGET {
+                let mut entries = cache.lock().await;
+                let mut used = entries.iter().map(|entry| entry.bytes).sum::<usize>();
+                while entries.len() >= 32 || used + bytes > BUDGET {
+                    used -= entries.remove(0).bytes;
+                }
+                entries.push(CachedJson {
+                    key,
+                    time: Instant::now(),
+                    value: fetched.clone(),
+                    bytes,
+                });
+            }
+            Ok(fetched)
+        })
+        .await
+}
+
+async fn fetch_musicbrainz_json(client: &Client, request_url: Url) -> Result<Value, String> {
+    tokio::time::timeout(Duration::from_secs(22), async {
         for attempt in 0..3u32 {
             let permit = network::acquire_for("musicbrainz").await?;
             match client.get(request_url.clone()).timeout(Duration::from_secs(7)).send().await {
@@ -512,13 +580,20 @@ async fn musicbrainz_json(
             }
         }
         unreachable!()
-    }).await.map_err(|_| "MusicBrainz 请求超时，已停止等待；已有搜索资料仍可填入".to_owned())??;
-    let mut entries = cache.lock().await;
-    if entries.len() >= 32 {
-        entries.remove(0);
-    }
-    entries.push((key, Instant::now(), fetched.clone()));
-    Ok(fetched)
+    }).await.map_err(|_| "MusicBrainz 请求超时，已停止等待；已有搜索资料仍可填入".to_owned())?
+}
+
+fn json_weight(v: &Value) -> usize {
+    std::mem::size_of::<Value>()
+        + match v {
+            Value::String(s) => s.capacity(),
+            Value::Array(a) => a.iter().map(json_weight).sum(),
+            Value::Object(o) => o
+                .iter()
+                .map(|(k, v)| k.capacity() + 64 + json_weight(v))
+                .sum(),
+            _ => 0,
+        }
 }
 
 async fn qq_request(client: &Client, payload: Value) -> Result<Value, String> {
@@ -663,6 +738,20 @@ fn parse_song(provider: &str, song: &Value) -> Option<SearchResult> {
         provider: provider.into(),
         ..SearchResult::default()
     };
+    result.duration_ms = match provider {
+        "musicbrainz" => song.get("length").and_then(Value::as_u64),
+        "itunes" => song.get("trackTimeMillis").and_then(Value::as_u64),
+        "netease" => song
+            .get("duration")
+            .or_else(|| song.get("dt"))
+            .and_then(Value::as_u64),
+        "qq" => song
+            .get("interval")
+            .and_then(Value::as_u64)
+            .and_then(|v| v.checked_mul(1000)),
+        _ => None,
+    }
+    .filter(|v| *v > 0);
     match provider {
         "musicbrainz" => {
             result.id = text(song, "id");
@@ -892,7 +981,7 @@ pub async fn fetch_details_with_credentials(
 ) -> Result<SearchResult, String> {
     let provider = canonical_provider(provider).ok_or("不支持的数据源")?;
     let id = id.trim();
-    if id.is_empty() || id.len() > 4096 || id.contains('\0') {
+    if id.is_empty() || id.starts_with("artwork:") || id.len() > 4096 || id.contains('\0') {
         return Err("无效的歌曲 ID".into());
     }
     let key = response_cache::Key::details(
@@ -902,16 +991,25 @@ pub async fn fetch_details_with_credentials(
         Some(country(itunes_country)),
         lastfm_api_key,
     );
-    if let Some(songs) = response_cache::get(&key).await {
-        if let Some(song) = songs.into_iter().next() {
-            return Ok(song);
-        }
-    }
-    let response =
-        fetch_details_uncached(provider, id, include_lyrics, lastfm_api_key, itunes_country)
+    response_cache::DETAILS
+        .run(key.clone(), async {
+            if let Some(songs) = response_cache::get(&key).await
+                && let Some(song) = songs.into_iter().next()
+            {
+                return Ok(song);
+            }
+            let response = fetch_details_uncached(
+                provider,
+                id,
+                include_lyrics,
+                lastfm_api_key,
+                itunes_country,
+            )
             .await?;
-    response_cache::put(key, vec![response.value.clone()], response.completeness).await;
-    Ok(response.value)
+            response_cache::put(key, vec![response.value.clone()], response.completeness).await;
+            Ok(response.value)
+        })
+        .await
 }
 
 async fn fetch_details_uncached(
@@ -1142,75 +1240,85 @@ fn allowed_cover_url(url: &Url) -> bool {
     })
 }
 
-/// Only HTTPS artwork hosts used by the four providers are accepted. Every
+/// Only HTTPS artwork hosts used by supported providers are accepted. Every
 /// redirect is checked as well; the body has a hard streaming size limit.
 pub async fn download_cover(url: &str) -> Result<Vec<u8>, String> {
-    static CACHE: OnceLock<Mutex<Vec<(String, Instant, Vec<u8>)>>> = OnceLock::new();
+    type CoverCache = Mutex<Vec<(String, Instant, Vec<u8>)>>;
+    static CACHE: OnceLock<CoverCache> = OnceLock::new();
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     let url = Url::parse(url).map_err(|_| "无效的封面 URL")?;
     if !allowed_cover_url(&url) {
         return Err("封面必须使用已支持音乐平台的 HTTPS 图片地址".into());
     }
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    {
-        let mut entries = cache.lock().await;
-        entries.retain(|(_, time, _)| time.elapsed() < Duration::from_secs(1800));
-        if let Some((_, _, bytes)) = entries.iter().find(|(key, _, _)| key == url.as_str()) {
-            return Ok(bytes.clone());
-        }
-    }
-    let client = CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .user_agent(USER_AGENT)
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(12))
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() >= 5 {
-                        attempt.error("封面重定向过多")
-                    } else if !allowed_cover_url(attempt.url()) {
-                        attempt.error("封面重定向到不支持的地址")
-                    } else {
-                        attempt.follow()
-                    }
-                }))
-                .build()
-                .map_err(|e| e.to_string())
+    static PENDING: flight::Flights<String, Vec<u8>> = flight::Flights::new();
+    PENDING
+        .run(url.to_string(), async {
+            let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+            {
+                let mut entries = cache.lock().await;
+                entries.retain(|(_, time, _)| time.elapsed() < Duration::from_secs(1800));
+                if let Some((_, _, bytes)) = entries.iter().find(|(key, _, _)| key == url.as_str())
+                {
+                    return Ok(bytes.clone());
+                }
+            }
+            let client = CLIENT
+                .get_or_init(|| {
+                    Client::builder()
+                        .user_agent(USER_AGENT)
+                        .connect_timeout(Duration::from_secs(5))
+                        .timeout(Duration::from_secs(12))
+                        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                            if attempt.previous().len() >= 5 {
+                                attempt.error("封面重定向过多")
+                            } else if !allowed_cover_url(attempt.url()) {
+                                attempt.error("封面重定向到不支持的地址")
+                            } else {
+                                attempt.follow()
+                            }
+                        }))
+                        .build()
+                        .map_err(|e| e.to_string())
+                })
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let _network = network::acquire().await?;
+            let response = client
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(|error| format!("封面服务：{}", network_error(error)))?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                return Err("所选发行版本没有可下载的封面".into());
+            }
+            if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                return Err("封面服务暂时繁忙（HTTP 503），歌曲标签资料仍可使用".into());
+            }
+            let bytes = read_limited(response, MAX_COVER_BYTES).await?;
+            // Validate actual bytes; HTML error pages must never become embedded covers.
+            if !is_supported_image(&bytes) {
+                return Err("封面响应不是支持的 JPEG、PNG、GIF 或 WebP 图片".into());
+            }
+            let mut entries = cache.lock().await;
+            while entries
+                .iter()
+                .map(|(_, _, bytes)| bytes.len())
+                .sum::<usize>()
+                + bytes.len()
+                > 32 * 1024 * 1024
+            {
+                if entries.is_empty() {
+                    break;
+                }
+                entries.remove(0);
+            }
+            if entries.len() >= 128 {
+                entries.remove(0);
+            }
+            entries.push((url.to_string(), Instant::now(), bytes.clone()));
+            Ok(bytes)
         })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let _network = network::acquire().await?;
-    let response = client
-        .get(url.clone())
-        .send()
         .await
-        .map_err(|error| format!("封面服务：{}", network_error(error)))?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err("所选发行版本没有可下载的封面".into());
-    }
-    if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-        return Err("封面服务暂时繁忙（HTTP 503），歌曲标签资料仍可使用".into());
-    }
-    let bytes = read_limited(response, MAX_COVER_BYTES).await?;
-    // Validate actual bytes; HTML error pages must never become embedded covers.
-    if !is_supported_image(&bytes) {
-        return Err("封面响应不是支持的 JPEG、PNG、GIF 或 WebP 图片".into());
-    }
-    let mut entries = cache.lock().await;
-    while entries
-        .iter()
-        .map(|(_, _, bytes)| bytes.len())
-        .sum::<usize>()
-        + bytes.len()
-        > 32 * 1024 * 1024
-    {
-        if entries.is_empty() {
-            break;
-        }
-        entries.remove(0);
-    }
-    entries.push((url.to_string(), Instant::now(), bytes.clone()));
-    Ok(bytes)
 }
 
 fn is_supported_image(bytes: &[u8]) -> bool {

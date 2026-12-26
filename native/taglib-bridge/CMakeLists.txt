@@ -14,7 +14,7 @@ if(NOT TARGET TagLib::tag)
   find_package(taglib 2.0 REQUIRED CONFIG HINTS "${TAGLIB_ROOT}/lib/cmake/taglib")
 endif()
 
-add_library(music_tag_native SHARED src/bridge.cpp src/takfile.cpp)
+add_library(music_tag_native SHARED src/bridge.cpp src/takfile.cpp src/mpeg_edits.cpp)
 target_compile_features(music_tag_native PRIVATE cxx_std_17)
 target_include_directories(music_tag_native PUBLIC include)
 target_link_libraries(music_tag_native PRIVATE TagLib::tag)

@@ -101,6 +101,8 @@ public sealed partial class MainWindow
             ViewModel.Error,
             ViewModel.IsBusy,
             ViewModel.IsDirty,
+            visible_files = ViewModel.Files.Count,
+            ViewModel.Filter,
             selected = ViewModel.Selection.Count,
             total = ViewModel.AgentLibrary.Count
         };
@@ -287,10 +289,16 @@ public sealed partial class MainWindow
         if (action is not ("select" or "export" or "add" or "copy" or "remove" or "resize" or "metadata"))
             throw new AgentException("invalid_argument", action);
         if (action is "add" or "copy" or "export") EditorArg(args, "path");
+        int pictureMode = (args["picture_mode"]?.GetValue<string>() ?? "append") switch
+        {
+            "append" => 0, "replace_front" => 1, "replace_all" => 2,
+            _ => throw new AgentException("invalid_argument", "封面写入方式无效。")
+        };
         if (action is not ("select" or "export"))
             await PrepareAgentDraftAsync(args, changingSelection: false, editing: true);
         token.ThrowIfCancellationRequested();
         int index;
+        if (action is "add" or "copy" && ViewModel.MultiSelection) ViewModel.PictureModeIndex = pictureMode;
         if (action == "add")
         {
             await ViewModel.AddCoverAsync(EditorArg(args, "path"));
@@ -324,7 +332,7 @@ public sealed partial class MainWindow
                     int quality = args["quality"]?.GetValue<int>() ?? (int)ViewModel.CoverWriteQuality;
                     string format = args["format"]?.GetValue<string>() ?? "auto";
                     long maxBytes = args["max_bytes"]?.GetValue<long>() ?? 0;
-                    if (size is < 32 or > 8192 || quality is < 1 or > 100 || format is not ("auto" or "jpeg" or "png") || maxBytes is < 0 or > 104857600)
+                    if (size is < 1 or > 16384 || quality is < 1 or > 100 || format is not ("auto" or "jpeg" or "png") || maxBytes is < 0 or > 104857600)
                         throw new AgentException("invalid_argument", "请检查封面像素、质量、格式和大小上限。");
                     await ViewModel.ResizeCoverAsync(picture, size, format, quality, maxBytes);
                     break;
@@ -393,13 +401,13 @@ public sealed partial class MainWindow
     private static string EditorArg(JsonObject args, string key)
     {
         string? value = args[key]?.GetValue<string>();
-        return !string.IsNullOrWhiteSpace(value) ? value : throw new AgentException("invalid_argument", $"缺少 {key}。");
+        return !string.IsNullOrWhiteSpace(value) ? value : throw new AgentException("invalid_argument", L10n.F("缺少 {0}。", key));
     }
 
     private static int EditorIndex(JsonObject args, int count)
     {
         int index = args["index"]?.GetValue<int>() ?? 0;
-        if (index < 0 || index >= count) throw new AgentException("not_found", $"找不到序号 {index}。");
+        if (index < 0 || index >= count) throw new AgentException("not_found", L10n.F("找不到序号 {0}。", index));
         return index;
     }
 

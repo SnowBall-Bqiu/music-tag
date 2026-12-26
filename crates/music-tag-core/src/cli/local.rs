@@ -26,7 +26,9 @@ impl Workflow {
             return Err(usage("Invalid task ID"));
         }
         let dir = directory(&options.root).join(id);
-        if !dir.is_dir() {
+        if !fs::symlink_metadata(&dir)
+            .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        {
             return Err(Error::new(
                 "task_unknown",
                 "Unknown task or incorrect --data-dir",
@@ -45,7 +47,7 @@ impl Workflow {
         }
     }
 
-    fn acquire(&self) -> Result<File> {
+    fn lock(&self) -> Result<File> {
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(false);
         #[cfg(windows)]
@@ -58,6 +60,10 @@ impl Workflow {
             .map_err(|e| Error::new("busy", e.to_string()))?;
         #[cfg(target_os = "linux")]
         music_tag_core::try_exclusive_lock(&file)?;
+        Ok(file)
+    }
+    fn acquire(&self) -> Result<File> {
+        let file = self.lock()?;
         match self.state() {
             "stopped" => Err(Error::new("task_stopped", "Task was stopped")),
             "closed" => Err(Error::new("task_closed", "Task already ended")),
@@ -81,11 +87,79 @@ fn directory(root: &Path) -> PathBuf {
     root.join("cache").join("cli-tasks")
 }
 
+// Only remove our exact, terminal marker files. Renaming the directory
+// first prevents an old task ID from becoming active while cleaning it.
+fn expire_terminal(parent: &Path, retention: Duration) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(suffix) = id.strip_prefix("h-") else {
+            continue;
+        };
+        if suffix.is_empty()
+            || suffix.len() > 98
+            || !suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            || !entry.file_type().is_ok_and(|ty| ty.is_dir())
+        {
+            continue;
+        }
+        let task = Workflow {
+            dir: entry.path(),
+            id,
+        };
+        let state = task.state();
+        if !matches!(state, "stopped" | "closed") {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(task.dir.join(state)) else {
+            continue;
+        };
+        if !meta.is_file()
+            || !meta
+                .modified()
+                .is_ok_and(|time| time.elapsed().is_ok_and(|age| age >= retention))
+        {
+            continue;
+        }
+        let Ok(guard) = task.lock() else { continue };
+        let Ok(markers) = fs::read_dir(&task.dir) else {
+            continue;
+        };
+        if !markers.into_iter().all(|entry| {
+            entry.is_ok_and(|e| {
+                e.file_type().is_ok_and(|ty| ty.is_file())
+                    && matches!(
+                        e.file_name().to_str(),
+                        Some("running" | "stopped" | "closed")
+                    )
+            })
+        }) {
+            continue;
+        }
+        let retired = parent.join(format!(".retired-{}", unique_id()));
+        // Windows forbids a directory rename with an exclusive handle open.
+        // The terminal marker will reject any late acquire during the gap.
+        drop(guard);
+        if fs::rename(&task.dir, &retired).is_err() {
+            continue;
+        }
+        for name in ["running", "stopped", "closed"] {
+            let _ = fs::remove_file(retired.join(name));
+        }
+        let _ = fs::remove_dir(retired);
+    }
+}
+
 pub(super) fn execute(opt: &Options, command: &str, args: &Value) -> Result<Value> {
     if command == "task_begin" {
         let id = format!("h-{}", unique_id());
         let parent = directory(&opt.root);
         fs::create_dir_all(&parent)?;
+        expire_terminal(&parent, Duration::from_secs(7 * 24 * 60 * 60));
         fs::create_dir(parent.join(&id))?;
         return Ok(json!({"ok":true,"data":{"task_id":id,"state":"active"}}));
     }
@@ -110,7 +184,7 @@ pub(super) fn execute(opt: &Options, command: &str, args: &Value) -> Result<Valu
         None
     };
     let app = Application::new(Some(opt.root.clone()))?;
-    let input = json!({"command":command,"args":args,"request_id":opt.request}).to_string();
+    let input = json!({"command":command,"args":args,"request_id":opt.request,"compact_pictures":opt.compact_pictures}).to_string();
     if INTERRUPTED.load(Ordering::Relaxed) {
         if let Some(task) = &workflow {
             task.stop()?;
@@ -134,10 +208,10 @@ pub(super) fn execute(opt: &Options, command: &str, args: &Value) -> Result<Valu
             match recv.recv_timeout(Duration::from_millis(100)) {
                 Ok(output) => {
                     let mut response: Value = serde_json::from_str(&output)?;
-                    if INTERRUPTED.load(Ordering::Relaxed) {
-                        if let Some(task) = &workflow {
-                            task.stop()?;
-                        }
+                    if INTERRUPTED.load(Ordering::Relaxed)
+                        && let Some(task) = &workflow
+                    {
+                        task.stop()?;
                     }
                     if INTERRUPTED.load(Ordering::Relaxed)
                         || workflow
@@ -161,10 +235,8 @@ pub(super) fn execute(opt: &Options, command: &str, args: &Value) -> Result<Valu
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
             let interrupted = INTERRUPTED.load(Ordering::Relaxed);
-            if interrupted {
-                if let Some(task) = &workflow {
-                    let _ = task.stop();
-                }
+            if interrupted && let Some(task) = &workflow {
+                let _ = task.stop();
             }
             let stopping = interrupted
                 || workflow

@@ -337,5 +337,10 @@ fn reviewed_lyrics_override_only_this_field_without_remerging_or_network_fetch()
             .get("LYRICS")
             .is_none()
     );
-    assert_eq!(fs::read(audio.with_extension("lrc")).unwrap(), b"");
+    // Clearing the embedded lyric is explicit. It must never truncate the
+    // independent file saved during the earlier file-only operation.
+    assert_eq!(
+        fs::read(audio.with_extension("lrc")).unwrap(),
+        b"File only reviewed"
+    );
 }

@@ -5,14 +5,14 @@ use std::{fs, io::Cursor, path::Path};
 
 pub fn import(path: &Path) -> Result<Picture> {
     let metadata = fs::metadata(path)?;
-    if metadata.len() > 20 * 1024 * 1024 {
-        return Err(Error::new("cover", "封面文件超过20 MiB"));
+    if metadata.len() > 100 * 1024 * 1024 {
+        return Err(Error::new("cover", "封面文件超过100 MiB"));
     }
     picture(fs::read(path)?)
 }
 pub fn picture(data: Vec<u8>) -> Result<Picture> {
-    if data.len() > 20 * 1024 * 1024 {
-        return Err(Error::new("cover", "封面文件超过20 MiB"));
+    if data.len() > 100 * 1024 * 1024 {
+        return Err(Error::new("cover", "封面文件超过100 MiB"));
     }
     let format = image::guess_format(&data).map_err(|e| Error::new("image", e.to_string()))?;
     let mut reader = image::ImageReader::with_format(Cursor::new(&data), format);
@@ -39,8 +39,63 @@ pub fn picture(data: Vec<u8>) -> Result<Picture> {
         data,
     })
 }
-pub fn resize(picture: &Picture, max_dimension: u32, format: &str, quality: u8) -> Result<Picture> {
-    resize_with_limit(picture, max_dimension, format, quality, 0)
+pub(crate) fn actual_mime(data: &[u8]) -> Result<&'static str> {
+    Ok(match crate::exports::image_extension(data)? {
+        "jpg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => return Err(Error::new("image", "封面图片格式不受支持")),
+    })
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ResizeRequest {
+    pub max_dimension: Option<u32>,
+    pub quality: Option<u8>,
+    pub format: Option<String>,
+    pub max_bytes: Option<usize>,
+}
+impl ResizeRequest {
+    pub(crate) fn parse(args: &serde_json::Value) -> Result<Self> {
+        // Type-check before any integer narrowing or defaulting. The picture
+        // itself is decoded by the caller, never cloned for option parsing.
+        let parse = |key: &str, lo: u64, hi: u64| -> Result<Option<u64>> {
+            args.get(key)
+                .map(|v| {
+                    v.as_u64().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| {
+                        Error::new("argument", format!("{key} 应为 {lo}–{hi} 的整数"))
+                    })
+                })
+                .transpose()
+        };
+        let format = args
+            .get("format")
+            .map(|v| {
+                v.as_str()
+                    .filter(|v| matches!(*v, "auto" | "jpeg" | "jpg" | "png"))
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error::new("argument", "封面格式必须为 auto、jpeg 或 png"))
+            })
+            .transpose()?;
+        Ok(Self {
+            max_dimension: parse("max_dimension", 1, 16384)?.map(|v| v as u32),
+            quality: parse("quality", 1, 100)?.map(|v| v as u8),
+            max_bytes: parse("max_bytes", 0, 104857600)?.map(|v| v as usize),
+            format,
+        })
+    }
+}
+
+pub fn details(picture: &Picture, index: usize) -> Result<serde_json::Value> {
+    use sha2::{Digest, Sha256};
+    let (width, height) = reader(&picture.data)?
+        .into_dimensions()
+        .map_err(|e| Error::new("image", e.to_string()))?;
+    Ok(
+        serde_json::json!({"index":index,"mime_type":actual_mime(&picture.data)?,"width":width,"height":height,"bytes":picture.data.len(),"sha256":format!("{:x}",Sha256::digest(&picture.data))}),
+    )
 }
 
 pub fn resize_with_limit(
@@ -53,10 +108,14 @@ pub fn resize_with_limit(
     if !(1..=16384).contains(&max_dimension) {
         return Err(Error::new("cover", "封面尺寸应为1–16384像素"));
     }
+    if !(1..=100).contains(&quality) || max_bytes > 104857600 {
+        return Err(Error::new("argument", "封面质量或大小上限无效"));
+    }
+    let mime = actual_mime(&picture.data)?;
     let decoded = decode(picture)?;
     let bounded = bound_dimensions(decoded, max_dimension);
     let format = match format {
-        "auto" if bounded.color().has_alpha() || picture.mime_type == "image/png" => "png",
+        "auto" if bounded.color().has_alpha() || mime == "image/png" => "png",
         "auto" => "jpeg",
         format => format,
     };
@@ -64,6 +123,9 @@ pub fn resize_with_limit(
 }
 
 fn reader(data: &[u8]) -> Result<image::ImageReader<Cursor<&[u8]>>> {
+    if data.len() > 104857600 {
+        return Err(Error::new("cover", "封面文件超过100 MiB"));
+    }
     let format = image::guess_format(data).map_err(|e| Error::new("image", e.to_string()))?;
     let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
     let mut limits = image::Limits::default();
@@ -142,7 +204,12 @@ pub fn prepare_for_write(root: &Path, source: &Picture) -> Result<Picture> {
         && dimensions.0.max(dimensions.1) <= max_dimension
         && (max_bytes == 0 || source.data.len() <= max_bytes)
     {
-        return Ok(source.clone());
+        let mime_type = actual_mime(&source.data)?.to_owned();
+        decode(source)?;
+        return Ok(Picture {
+            mime_type,
+            ..source.clone()
+        });
     }
     let decoded = bound_dimensions(decode(source)?, max_dimension);
     let format = match format {

@@ -6,7 +6,7 @@ use super::SearchResult;
 use std::{sync::OnceLock, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Clone, Hash)]
 pub(super) struct Key {
     operation: &'static str,
     provider: String,
@@ -16,6 +16,10 @@ pub(super) struct Key {
     include_lyrics: bool,
     search_limit: Option<usize>,
 }
+pub(super) static SEARCH: super::flight::Flights<Key, Vec<SearchResult>> =
+    super::flight::Flights::new();
+pub(super) static DETAILS: super::flight::Flights<Key, SearchResult> =
+    super::flight::Flights::new();
 impl Key {
     pub fn search(
         provider: &str,
@@ -79,32 +83,40 @@ pub(super) async fn get(key: &Key) -> Option<Vec<SearchResult>> {
         .find(|entry| &entry.key == key)
         .map(|entry| entry.songs.clone())
 }
+pub(super) fn song_bytes(song: &SearchResult) -> usize {
+    std::mem::size_of::<SearchResult>()
+        + song.id.len()
+        + song.title.len()
+        + song.provider.len()
+        + song.album.len()
+        + [
+            &song.year,
+            &song.track,
+            &song.disc,
+            &song.genre,
+            &song.comment,
+            &song.lyrics,
+            &song.translated_lyrics,
+            &song.cover_url,
+            &song.url,
+        ]
+        .iter()
+        .map(|v| v.as_ref().map_or(0, String::len))
+        .sum::<usize>()
+        + song
+            .artists
+            .iter()
+            .chain(song.warnings.iter())
+            .map(|s| s.len() + std::mem::size_of::<String>())
+            .sum::<usize>()
+}
+
 pub(super) async fn put(key: Key, songs: Vec<SearchResult>, completeness: Completeness) {
     if completeness == Completeness::Partial {
         return;
     }
-    let weight = songs
-        .iter()
-        .map(|song| {
-            song.provider.len()
-                + song.id.len()
-                + song.title.len()
-                + song.album.len()
-                + song.disc.as_ref().map_or(0, String::len)
-                + song.genre.as_ref().map_or(0, String::len)
-                + song.comment.as_ref().map_or(0, String::len)
-                + song.artists.iter().map(String::len).sum::<usize>()
-                + song.lyrics.as_ref().map_or(0, String::len)
-                + song.translated_lyrics.as_ref().map_or(0, String::len)
-                + song.cover_url.as_ref().map_or(0, String::len)
-                + song.url.as_ref().map_or(0, String::len)
-                + song.warnings.iter().map(String::len).sum::<usize>()
-                + 512
-        })
-        .sum::<usize>()
-        + key.value.len()
-        + key.credential.len()
-        + 256;
+    let weight =
+        songs.iter().map(song_bytes).sum::<usize>() + key.value.len() + key.credential.len() + 256;
     if weight > BUDGET / 2 {
         return;
     }

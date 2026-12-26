@@ -34,11 +34,15 @@ public:
   TagLib::APE::Tag *tag() const override { return ape.get(); }
   TakProperties *audioProperties() const override { return audio.get(); }
   bool hasApeTag() const { return tagSize != 0; }
+  bool hasLegacyTag() const { return legacy; }
+  void clearLegacyTag() { stripLegacy = true; }
   bool save() override;
 
 private:
   TagLib::offset_t tagStart = 0;
   size_t tagSize = 0;
+  bool legacy = false;
+  bool stripLegacy = false;
   std::unique_ptr<TagLib::APE::Tag> ape;
   std::unique_ptr<TakProperties> audio;
 };
