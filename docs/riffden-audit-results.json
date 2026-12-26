@@ -1,0 +1,1232 @@
+{
+  "audit_date": "2026-12-26",
+  "script": "riffden-audit-repro.py",
+  "script_sha256": "8e07ec03e012d403187f782fa815fa96dc33112f21bee29edb37f94de21b390b",
+  "options": [
+    "--during-write",
+    "--fixtures synthetic.tak lame_cbr.mp3"
+  ],
+  "interpretation": "每份 CLI 输出的 items 完全一致，下面保留一份。reproduced 为 true 表示观察到报告所述风险。control/batch 为对照组，false 表示外部改动得到保护。相同问题的不同触发方式分别计次。",
+  "distinct_issue_count": 34,
+  "runs": [
+    {
+      "artifact": "Windows x64 现有发行包",
+      "platform": "win32",
+      "cli_sha256": "5cda6bfc107515c32b70e64c5fc0a7df968cca63d12c797b48db55e458cd51d2",
+      "checks": 38,
+      "reproduced": 37
+    },
+    {
+      "artifact": "Windows x64 隔离重建",
+      "platform": "win32",
+      "cli_sha256": "a5f786120681e6d9b83b267da60928bd32620620cf4dd4bab2b847000b99ae22",
+      "checks": 38,
+      "reproduced": 37
+    },
+    {
+      "artifact": "Linux x64 现有归档",
+      "platform": "linux",
+      "cli_sha256": "5c59a70255c081025ff15ff63d8a94d848ebc5f5028049b8830c61a169b487af",
+      "checks": 38,
+      "reproduced": 37,
+      "archive_sha256": "dc2393bd66c53351282b3c7fd8c1fb87529719e5476a3dea0f9ab18408f9a4dd"
+    },
+    {
+      "artifact": "Linux x64 隔离重建",
+      "platform": "linux",
+      "cli_sha256": "458c9cbdc25d14c403ef14307de8aa90f2c7321c11a7ce15542164e602398e74",
+      "checks": 38,
+      "reproduced": 37,
+      "archive_sha256": "8c98ace851b35f64ee0b020c9c8b286c07e6e4032ca06cd113ba872dfe8ffe3c"
+    }
+  ],
+  "items": [
+    {
+      "case": "F01",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "size_after": 0,
+        "kept_after_undo": false
+      }
+    },
+    {
+      "case": "F02/lyrics",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "before_bytes": 16044,
+        "after_bytes": 4,
+        "header": "74657374"
+      }
+    },
+    {
+      "case": "F02/cover",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "before_bytes": 16044,
+        "after_bytes": 155,
+        "header": "89504e47"
+      }
+    },
+    {
+      "case": "F03",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "outputs": [
+          "second"
+        ]
+      }
+    },
+    {
+      "case": "F04",
+      "reproduced": true,
+      "observed": {
+        "preview_rows": 1,
+        "lyrics": null
+      }
+    },
+    {
+      "case": "F05",
+      "reproduced": true,
+      "observed": {
+        "audio_restored": true,
+        "identity_changed": true,
+        "mtime_restored": true,
+        "rename_undo": "failed",
+        "original_name_exists": false
+      }
+    },
+    {
+      "case": "F07",
+      "reproduced": true,
+      "observed": {
+        "moved": "failed",
+        "moved_back": "success"
+      }
+    },
+    {
+      "case": "F12",
+      "reproduced": true,
+      "observed": {
+        "can_undo": true,
+        "outcome": "failed"
+      }
+    },
+    {
+      "case": "F14",
+      "reproduced": true,
+      "observed": {
+        "undo": "failed",
+        "imported": 1
+      }
+    },
+    {
+      "case": "F08",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "remaining": []
+      }
+    },
+    {
+      "case": "S09/fields",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "remaining": []
+      }
+    },
+    {
+      "case": "S09/empty",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "remaining": []
+      }
+    },
+    {
+      "case": "F09",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "title": [
+          "new"
+        ]
+      }
+    },
+    {
+      "case": "F10",
+      "reproduced": true,
+      "observed": {
+        "config_exit": 0,
+        "save_exit": 0,
+        "warning": true
+      }
+    },
+    {
+      "case": "F11",
+      "reproduced": true,
+      "observed": {
+        "successes": 2,
+        "writes": 1
+      }
+    },
+    {
+      "case": "R01",
+      "reproduced": true,
+      "observed": {
+        "with_version": "unavailable",
+        "without_version": "success",
+        "title": [
+          "before"
+        ]
+      }
+    },
+    {
+      "case": "R03",
+      "reproduced": true,
+      "observed": {
+        "outcome": "success",
+        "added_file_moved": true
+      }
+    },
+    {
+      "case": "R04",
+      "reproduced": true,
+      "observed": {
+        "outcome": "success",
+        "tail": "TWO"
+      }
+    },
+    {
+      "case": "R07",
+      "reproduced": true,
+      "observed": {
+        "preview": "success",
+        "apply": "failed"
+      }
+    },
+    {
+      "case": "M04",
+      "reproduced": true,
+      "observed": {
+        "requested": "jpeg",
+        "mime": "image/png",
+        "png_size": [
+          32,
+          24
+        ],
+        "exit": 0
+      }
+    },
+    {
+      "case": "M05",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "png_declared_jpeg": true
+      }
+    },
+    {
+      "case": "M06",
+      "reproduced": true,
+      "observed": {
+        "quality": 257,
+        "exit": 0
+      }
+    },
+    {
+      "case": "M09",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "contains_nul": true
+      }
+    },
+    {
+      "case": "M10",
+      "reproduced": true,
+      "observed": {
+        "output": "[00:00.000]test"
+      }
+    },
+    {
+      "case": "M11",
+      "reproduced": true,
+      "observed": {
+        "output": "[offset:1000]\n[00:01.000]B\n[00:02.000]A"
+      }
+    },
+    {
+      "case": "M12",
+      "reproduced": true,
+      "observed": {
+        "output": "[00:01.000]X\n[00:04.990]Y\n[00:05.000]X\n[00:02.990]Z\n[00:03.000]A\n[00:13.000]B"
+      }
+    },
+    {
+      "case": "R02/tags",
+      "reproduced": true,
+      "observed": {
+        "outcome": "success",
+        "last_file_changed": true,
+        "succeeded": 32,
+        "failed": 0
+      }
+    },
+    {
+      "case": "R02/rename",
+      "reproduced": true,
+      "observed": {
+        "outcome": "success",
+        "last_file_changed": true,
+        "succeeded": 32,
+        "failed": 0
+      }
+    },
+    {
+      "case": "control/batch",
+      "reproduced": false,
+      "observed": {
+        "outcome": "partial",
+        "last_file_changed": false,
+        "succeeded": 31,
+        "failed": 1
+      }
+    },
+    {
+      "case": "M15",
+      "reproduced": true,
+      "observed": {
+        "title_lengths": [
+          52,
+          0,
+          54
+        ]
+      }
+    },
+    {
+      "case": "M16",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "id3v1_artist_retained": false
+      }
+    },
+    {
+      "case": "M17",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "uslt_count": 0,
+        "txxx_count": 1
+      }
+    },
+    {
+      "case": "M18",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "title_read": null,
+        "alternate_present": true
+      }
+    },
+    {
+      "case": "S01",
+      "reproduced": true,
+      "observed": {
+        "search_limit": 9,
+        "startup": true
+      }
+    },
+    {
+      "case": "S02",
+      "reproduced": true,
+      "observed": {
+        "global_mode": "delayed_translation",
+        "nested_modes": [
+          "original",
+          "original"
+        ]
+      }
+    },
+    {
+      "case": "S17",
+      "reproduced": true,
+      "observed": {
+        "disabled_limit": 2,
+        "enabled_limits": [
+          9,
+          5
+        ],
+        "applied": 2,
+        "warnings": 0
+      }
+    },
+    {
+      "case": "S07",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "warnings": 1
+      }
+    },
+    {
+      "case": "S04",
+      "reproduced": true,
+      "observed": {
+        "exit": 0,
+        "stored": "wrong"
+      }
+    }
+  ],
+  "windows_format_matrix": {
+    "scope": "现有 Windows 发行包的补充试验，独立于上述复现脚本。序号从 1 起。ok 表示写入成功并检查了撤销，rejected 表示提交被拒且原件哈希未变。",
+    "checks": 247,
+    "totals": {
+      "ok": 229,
+      "rejected": 18
+    },
+    "columns": [
+      "综合 12 字段",
+      "歌词",
+      "双艺术家",
+      "公开来源 ID",
+      "单 PNG",
+      "标题",
+      "完整日期",
+      "前导零音轨和碟号",
+      "含斜线文本",
+      "多语标题及多行备注",
+      "正背面 PNG 有描述",
+      "正背面 PNG 无描述",
+      "专辑艺术家等多值"
+    ],
+    "rows": [
+      {
+        "format": "MP3",
+        "fixture": "lame_cbr.mp3",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "AAC",
+        "fixture": "empty1s.aac",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "FLAC",
+        "fixture": "no-tags.flac",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "OGG",
+        "fixture": "empty.ogg",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "OPUS",
+        "fixture": "correctness_gain_silent_output.opus",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "M4A",
+        "fixture": "no-tags.m4a",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {
+          "8": "格式无法准确保存字段 DISCNUMBER，原文件未被替换"
+        }
+      },
+      {
+        "format": "APE",
+        "fixture": "mac-399.ape",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "rejected",
+          "ok"
+        ],
+        "rejections": {
+          "5": "封面重新读取校验失败，原文件未被替换",
+          "11": "封面重新读取校验失败，原文件未被替换",
+          "12": "封面重新读取校验失败，原文件未被替换"
+        }
+      },
+      {
+        "format": "WV",
+        "fixture": "click.wv",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "rejected",
+          "ok"
+        ],
+        "rejections": {
+          "5": "封面重新读取校验失败，原文件未被替换",
+          "11": "封面重新读取校验失败，原文件未被替换",
+          "12": "封面重新读取校验失败，原文件未被替换"
+        }
+      },
+      {
+        "format": "MPC",
+        "fixture": "click.mpc",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "rejected",
+          "ok"
+        ],
+        "rejections": {
+          "5": "封面重新读取校验失败，原文件未被替换",
+          "11": "封面重新读取校验失败，原文件未被替换",
+          "12": "封面重新读取校验失败，原文件未被替换"
+        }
+      },
+      {
+        "format": "WMA",
+        "fixture": "silence-1.wma",
+        "result": [
+          "rejected",
+          "ok",
+          "rejected",
+          "rejected",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "rejected",
+          "rejected"
+        ],
+        "rejections": {
+          "1": "格式无法准确保存字段 ARTIST，原文件未被替换",
+          "3": "格式无法准确保存字段 ARTIST，原文件未被替换",
+          "4": "TagLib rejected metadata values: RIFFDEN_TRACK_REFERENCE={\"provider\":\"itunes\",\"id\":\"1234\"}",
+          "11": "封面重新读取校验失败，原文件未被替换",
+          "12": "封面重新读取校验失败，原文件未被替换",
+          "13": "格式无法准确保存字段 ALBUMARTIST，原文件未被替换"
+        }
+      },
+      {
+        "format": "DSF",
+        "fixture": "empty10ms.dsf",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "DFF",
+        "fixture": "empty10ms.dff",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "TTA",
+        "fixture": "empty.tta",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "AIFF",
+        "fixture": "empty.aiff",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "WAV",
+        "fixture": "empty.wav",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "TAK",
+        "fixture": "synthetic.tak",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {
+          "10": "格式无法准确保存字段 COMMENT，原文件未被替换"
+        }
+      },
+      {
+        "format": "AIF",
+        "fixture": "noise.aif",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "AIFC",
+        "fixture": "alaw.aifc",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {}
+      },
+      {
+        "format": "MP4",
+        "fixture": "no-tags.m4a (renamed .mp4)",
+        "result": [
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "rejected",
+          "ok",
+          "ok",
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "rejections": {
+          "8": "格式无法准确保存字段 DISCNUMBER，原文件未被替换"
+        }
+      }
+    ]
+  },
+  "windows_desktop": {
+    "scope": "独立于上述 CLI 复现脚本。在隔离运行的 WinUI 中使用合成数据。三首匹配测试用固定候选和显式清单，监测到第二首的临时文件后调用测试窗口的取消按钮。日志未包含用户音频。",
+    "three_track_cancel_release": [
+      "Button invoked on second file at 148 ms, returned 433 ms. Exit 130 status cancelled",
+      "Summary {\"failed\":0,\"partial\":0,\"succeeded\":1,\"uncertain\":0,\"unreported\":2}",
+      "State stopped, archive task_stopped, retry task_stopped",
+      "First matched reviewed lyrics, second identical True, third identical True, destination not created True",
+      "New test session accepted after cancellation"
+    ],
+    "three_track_cancel_rebuilt": [
+      "Button invoked on second file at 161 ms, returned 502 ms. Exit 130 status cancelled",
+      "Summary {\"failed\":0,\"partial\":0,\"succeeded\":1,\"uncertain\":0,\"unreported\":2}",
+      "State stopped, archive task_stopped, retry task_stopped",
+      "First matched reviewed lyrics, second identical True, third identical True, destination not created True",
+      "New test session accepted after cancellation"
+    ],
+    "editor_multi_value_and_covers": [
+      "Real columns: 23",
+      "First save: {\"failed\":0,\"partial\":0,\"succeeded\":1,\"uncertain\":0,\"unreported\":0}",
+      "Reloaded tags: {\"COMMENT\":[\"Keep\",\"as text\"],\"TITLE\":[\"A\",\"B\"]}",
+      "Unchanged save: {\"unchanged\":true}",
+      "After changing selection: dirty=False parked=1",
+      "Restored: dirty=True value=Human",
+      "Before track 0 images 1 matches initial True",
+      "Before track 1 images 1 matches initial True",
+      "Save summary {\"failed\":0,\"partial\":0,\"succeeded\":2,\"uncertain\":0,\"unreported\":0}",
+      "After track images 1 matches new True",
+      "After track images 1 matches new True"
+    ],
+    "drafts_player_stale_review_and_disconnect": [
+      "Pre-commit preserve {}",
+      "Draft preserve stagedTitle  stagedImages 1 newDirty True newValue HumanDraft diskTags {} diskImages 1",
+      "Pre-commit merge {}",
+      "Draft merge stagedTitle HumanDraft stagedImages 1 newDirty False newValue HumanDraft diskTags {\"TITLE\":[\"HumanDraft\"]} diskImages 1",
+      "Pre-commit save {\"TITLE\":[\"HumanDraft\"]}",
+      "Draft save stagedTitle HumanDraft stagedImages 1 newDirty False newValue HumanDraft diskTags {\"TITLE\":[\"HumanDraft\"]} diskImages 1",
+      "Pre-commit discard {}",
+      "Draft discard stagedTitle  stagedImages 1 newDirty False newValue  diskTags {} diskImages 1",
+      "Filtering before 3 after 2 selected 0",
+      "Player initial playing state playing position 474 then paused at 1090 follow True",
+      "Review restored True [00:01.00]ManualStage",
+      "Stage unchanged True",
+      "Removed True, picked last True",
+      "Stale match outcome {\"failed\":0,\"partial\":0,\"succeeded\":1,\"uncertain\":0,\"unreported\":0}",
+      "Replacement changed True, new length 2000, new tags {\"LYRICS\":[\"[00:01.00]ManualStage\"]}",
+      "Case disconnect task active changed 48 total 48",
+      "First file saved 1 times",
+      "Cancellation acknowledged stopping",
+      "Case stop task stopped changed 3 total 48",
+      "Cancelled receipt exit 130 status cancelled counts {\"failed\":0,\"partial\":0,\"succeeded\":3,\"uncertain\":0,\"unreported\":45}",
+      "Late response task_stopped"
+    ]
+  },
+  "cli_plan_operations": {
+    "scope": "Windows 现有及重建版的 schema 对应关系。只表示可发现，单项验收与限制见正文。",
+    "mapping": {
+      "scan": [
+        "scan"
+      ],
+      "read": [
+        "tags read"
+      ],
+      "save": [
+        "tags set",
+        "tags clear"
+      ],
+      "history": [
+        "tags history"
+      ],
+      "undo": [
+        "tags undo"
+      ],
+      "recycle": [
+        "files recycle"
+      ],
+      "rename_preview": [
+        "rename preview"
+      ],
+      "rename_apply": [
+        "rename apply"
+      ],
+      "organize_preview": [
+        "organize preview"
+      ],
+      "organize_apply": [
+        "organize apply"
+      ],
+      "filename_tags_preview": [
+        "tags from-filename"
+      ],
+      "filename_transform_preview": [
+        "rename transform"
+      ],
+      "tags_transform_preview": [
+        "tags transform"
+      ],
+      "tags_redecode_preview": [
+        "tags redecode"
+      ],
+      "tags_apply": [
+        "tags apply"
+      ],
+      "search": [
+        "online search"
+      ],
+      "fetch_details": [
+        "online details"
+      ],
+      "source_merge_preview": [
+        "online compose"
+      ],
+      "online_preview": [
+        "online preview"
+      ],
+      "batch_match": [
+        "match preview"
+      ],
+      "batch_apply": [
+        "match apply"
+      ],
+      "cover_import": [
+        "cover import"
+      ],
+      "cover_download": [
+        "cover download"
+      ],
+      "cover_export": [
+        "cover export"
+      ],
+      "cover_resize": [
+        "cover resize"
+      ],
+      "lyrics_transform": [
+        "lyrics transform"
+      ],
+      "lyrics_timeline": [
+        "lyrics timeline"
+      ],
+      "lyrics_replace_lines": [
+        "lyrics replace-lines"
+      ],
+      "lyrics_merge": [
+        "lyrics merge"
+      ],
+      "lyrics_import": [
+        "lyrics import"
+      ],
+      "lyrics_export": [
+        "lyrics export"
+      ],
+      "info": [
+        "info"
+      ],
+      "pending_moves": [
+        "files pending"
+      ],
+      "text_encodings": [
+        "text encodings"
+      ],
+      "text_redecode": [
+        "text redecode"
+      ],
+      "settings_get": [
+        "settings get"
+      ],
+      "settings_save": [
+        "settings set"
+      ],
+      "migration_import": [
+        "migration import"
+      ],
+      "check_update": [
+        "update check"
+      ]
+    }
+  },
+  "windows_undo_sequences": {
+    "scope": "Windows 现有包。S 为修改标题，R 为连同歌词一起改名。按相反顺序逐步撤销，成功步骤核对文件哈希和 LRC，首个失败处停止。",
+    "rows": [
+      {
+        "sequence": "SS",
+        "fully_restored": true,
+        "steps_restored": 2,
+        "failed_step": null,
+        "error": null
+      },
+      {
+        "sequence": "SR",
+        "fully_restored": true,
+        "steps_restored": 2,
+        "failed_step": null,
+        "error": null
+      },
+      {
+        "sequence": "RS",
+        "fully_restored": false,
+        "steps_restored": 1,
+        "failed_step": "R",
+        "error": "file_changed"
+      },
+      {
+        "sequence": "RR",
+        "fully_restored": true,
+        "steps_restored": 2,
+        "failed_step": null,
+        "error": null
+      },
+      {
+        "sequence": "SSS",
+        "fully_restored": true,
+        "steps_restored": 3,
+        "failed_step": null,
+        "error": null
+      },
+      {
+        "sequence": "SSR",
+        "fully_restored": true,
+        "steps_restored": 3,
+        "failed_step": null,
+        "error": null
+      },
+      {
+        "sequence": "SRS",
+        "fully_restored": false,
+        "steps_restored": 1,
+        "failed_step": "R",
+        "error": "file_changed"
+      },
+      {
+        "sequence": "SRR",
+        "fully_restored": true,
+        "steps_restored": 3,
+        "failed_step": null,
+        "error": null
+      },
+      {
+        "sequence": "RSS",
+        "fully_restored": false,
+        "steps_restored": 2,
+        "failed_step": "R",
+        "error": "file_changed"
+      },
+      {
+        "sequence": "RSR",
+        "fully_restored": false,
+        "steps_restored": 2,
+        "failed_step": "R",
+        "error": "file_changed"
+      },
+      {
+        "sequence": "RRS",
+        "fully_restored": false,
+        "steps_restored": 1,
+        "failed_step": "R",
+        "error": "file_changed"
+      },
+      {
+        "sequence": "RRR",
+        "fully_restored": true,
+        "steps_restored": 3,
+        "failed_step": null,
+        "error": null
+      }
+    ]
+  },
+  "workspace_sha256": {
+    ".gitignore": "084b56c849a5248dc8b3325e8db83e7204ae441c0d151ac4aada7ec84404a697",
+    "Cargo.lock": "06d69bd476c229b73aaa04e0ea0753147b37ef3a5aae9146b272704ff82ec714",
+    "Cargo.toml": "0b14d84a40599162c774d16b7b14b97dd0f1e453f4d9e5d8ad7098df71c1cd3d",
+    "README.md": "9be546bc45436d106604f60620eef230ccffe1cddb0c5fc4354a42b795c2ef08",
+    "TESTING.md": "f7266897a8b5759464a5a0d13fe37b95f418991660f055460e12ccce065928bf",
+    "apps/MusicTag.WinUI/.gitignore": "bd8a173b09923e21ddb3c3f46bf89be448241bb20e754ba21bd8ed996d0da0b0",
+    "apps/MusicTag.WinUI/AgentPipe.cs": "ced1cb3abb417472cf8969d5a4ee8c5616e488ecbc4441912d5e3201e4baf701",
+    "apps/MusicTag.WinUI/App.xaml": "c6105b731fd44aeda320b19450adb47a94e367db4749a0f07671c2ebc7e41b03",
+    "apps/MusicTag.WinUI/App.xaml.cs": "ce41eec37cc2eb47a30e5aa69947a3513ebcda577092836e9bbb79fea9170e1e",
+    "apps/MusicTag.WinUI/Assets/Riffden.ico": "5e90e699dcf9276587f67fc8e452a17c8cb48dc58f706dc7e7879bb6a6658c19",
+    "apps/MusicTag.WinUI/Assets/Riffden.png": "33041b388d6dd9752d642fed9b7a9fbbd50fe62db1be7cb4c7ec3314c8cf3e17",
+    "apps/MusicTag.WinUI/BatchToolsViewModel.cs": "252f05ed9ad85667b578f6aa968af312fd26a098d321752ba5d85de34e90b352",
+    "apps/MusicTag.WinUI/Brand.cs": "3a14c217b5f2b23dd40f281ab5680ecadb1b6eec19e09a2828a7b665946b1c5d",
+    "apps/MusicTag.WinUI/CoreClient.cs": "bb7398faa8150c1d44a27ccaf39cc18b56690d70501b3aaa8f73289062b901da",
+    "apps/MusicTag.WinUI/ExternalFileActivation.cs": "62df1ff3d6796cc58c40bc43e15e7fc5ec50a302d1159a3d345f9f4dabc801b2",
+    "apps/MusicTag.WinUI/FileColumnWindows.cs": "a63c38650de3e339f4471aed546d44d6b26e53dfa4da6da0ca7f7c0af1ed074e",
+    "apps/MusicTag.WinUI/L10n.cs": "db1c679198dd614cdc730e9723d1a6bdc048677e723879b8df0ee6bed901d209",
+    "apps/MusicTag.WinUI/L10n.en.json": "8f84e0c55ff2e0fa29c90c9e1e2672066f1e5ff33bd4c2282b051824e0b0f507",
+    "apps/MusicTag.WinUI/LocalizedErrors.cs": "1f802ac6940eb6e31c310f3fe4da3e8cecabe2ba3dc545699630a326048a4a52",
+    "apps/MusicTag.WinUI/LocalizedStatusViewModel.cs": "3ca953e9cc4e6366627fef22d3d3543d4a1c9869f2e950a5d9e73448cefd97b6",
+    "apps/MusicTag.WinUI/MIGRATION_STATUS.md": "81299821e4bb3d41ee437247574ac7ba8526f070e09cc666dc1f9dca10262b87",
+    "apps/MusicTag.WinUI/MainViewModel.AgentEditor.cs": "fe767ffe29f53cd4371f5ad0636c76638c2c45e5dd9c3f08c5dbd84e44117e60",
+    "apps/MusicTag.WinUI/MainViewModel.cs": "8650409d6c852644552e9d63c05b5d577bd55fa64e11058234238194ce149768",
+    "apps/MusicTag.WinUI/MainWindow.Agent.cs": "4ea96fdb821558a34fca8c9245d9ce09fc754d32a48e8ee213223018f53f60ae",
+    "apps/MusicTag.WinUI/MainWindow.AgentCommands.cs": "e95678af325658edea4862f67d394b14ee380786f31a668c145e3d6c05181290",
+    "apps/MusicTag.WinUI/MainWindow.AgentEditor.cs": "df0cb3d4399d47f5623f5fd1e390dfab901360fb66e5036f1356b5c7ba51a016",
+    "apps/MusicTag.WinUI/MainWindow.AgentReview.cs": "c983943ebdef7890a9d6ac9da036c9eef579f81f726d28b1590cc91e1f13181f",
+    "apps/MusicTag.WinUI/MainWindow.BatchOperations.cs": "ed3c2f2d323c5604314e9cd7a318f25013872dcc897d2367edf28dd9ad8130d7",
+    "apps/MusicTag.WinUI/MainWindow.OnlineExtras.cs": "34999e3ce05f776a6cc3b7dc51468045cb47aa456004da9eb30eb69d34a8be9a",
+    "apps/MusicTag.WinUI/MainWindow.Session.cs": "6ff8ecf5e1aefad32d42ce9efe3f61fdaff570b84a63b152ef333fda38a9e6b5",
+    "apps/MusicTag.WinUI/MainWindow.Taskbar.cs": "b3c3833671840efb3f754e56e8d76c490980e1b5667870663385e8f7b2d816c2",
+    "apps/MusicTag.WinUI/MainWindow.Tray.cs": "6411adeda6ef64ee230afe6b77c8026c5f551c7b1044bf38405815fdd60bd81a",
+    "apps/MusicTag.WinUI/MainWindow.xaml": "a3a6f9a352fc790af5706f4a400df43776c478ed072171a50cc07d366ce38706",
+    "apps/MusicTag.WinUI/MainWindow.xaml.cs": "72a021fe2a1651ba1826d469fb8f5c735ab344e06d0def0ded578a48ffff0818",
+    "apps/MusicTag.WinUI/MatchReviewEntryPoints.cs": "3b75d1524779b499b29b162d8efe20df2808c1d4d1e1c797952c958dca27bca6",
+    "apps/MusicTag.WinUI/MatchReviewModels.cs": "320e5790560c1701205cec9986f710a5e1076b5d5ecac374b5c8274684c2361a",
+    "apps/MusicTag.WinUI/MatchReviewViewModel.cs": "f084696fa322a7ca76d40ce4dc68a8f083c124403064ccec0090bc61515268ef",
+    "apps/MusicTag.WinUI/MatchReviewWindow.Agent.cs": "150bf76562a6afe7ab6e8459da8fdf78f128f3eefb961a39be9135fd0b6f56c1",
+    "apps/MusicTag.WinUI/MatchReviewWindow.xaml": "b481d0ccad87f21d60362806b01be08ace9b3049af6df89d653dd11d64370a12",
+    "apps/MusicTag.WinUI/MatchReviewWindow.xaml.cs": "fe62ec7177fa282e8339b8ed3ea14586d1a7f0ba0acf9c0e965d7678f90beb2d",
+    "apps/MusicTag.WinUI/Models.cs": "a236f60cd3c9bea443578e3ca2ebdf33d7c1da9bfa117ddb3f3f8e3379f6ed17",
+    "apps/MusicTag.WinUI/MusicTag.WinUI.csproj": "f01b5977ddc035a0c62af79e0d4fcf7b1cc742932532e9a183e2511991e02562",
+    "apps/MusicTag.WinUI/NativePickers.cs": "0a85ae4b5154c31a3ccb05afa0c676bda3e64b187eed28e597d2199fed2ecd52",
+    "apps/MusicTag.WinUI/NuGet.Config": "33aa39ee926a9e2651ae39549df08dddc8e43d11896cf14d0465bc869d56b4c2",
+    "apps/MusicTag.WinUI/OnlineApplicationControls.cs": "f2bd114062fc13eb715b4b132c1c85a9c089df1814943b922d16e7ced3c8139f",
+    "apps/MusicTag.WinUI/OnlineApplicationOptions.cs": "d75571a130aec0da8fa007b1d3671a1dea54bf4c62945289095a5300e9e8c36e",
+    "apps/MusicTag.WinUI/OnlineDialogLayout.cs": "8e0085a50c70302635368662f31997592886e10748cecd957098c9c67724cf0f",
+    "apps/MusicTag.WinUI/PendingRecoveryViewModel.cs": "6cf158450fff147a0ba760323bde0067460646a4762225d395800983d379e052",
+    "apps/MusicTag.WinUI/README.md": "b2d8da15b43b9e84fd57e922bd7b99a70e375df1913cc8f4dd38f87788823920",
+    "apps/MusicTag.WinUI/SourceComposition.cs": "fb3ed53723b9a745dcf4404e2de612339b4e06dd77f751ca4bae073868b58f2b",
+    "apps/MusicTag.WinUI/SourceCompositionWindow.cs": "dd246a0b4ea037535d31e9685b50d100837641b7f360aa7ca404f86d08caaf78",
+    "apps/MusicTag.WinUI/TaskProgressViewModel.cs": "f63b5bc0e7eefb620d7a105e5bca07c572c4ab6499f831211ba46f363af58b17",
+    "apps/MusicTag.WinUI/ToolPreviewValidity.cs": "8c98935dfd861d28edb58360dc98319264d434fce6e1c19aab90d7e9b2cf5ab7",
+    "apps/MusicTag.WinUI/ToolWindows.cs": "5070d47f572783d0bae269e3fbe38bfd5dbd2ba74e50426a4022e78b65d4c61b",
+    "apps/MusicTag.WinUI/app.manifest": "7877957bf93e38494e8b63e73f29414776dc6ea0b9aa291398224ac2328f586f",
+    "crates/music-tag-core/Cargo.toml": "fdbde5ccda4fcb99bbd7a535ccb196c85bbc1e94f253ebbdf4320e4b2cc8cfb1",
+    "crates/music-tag-core/licenses/opencc-fmmseg/LICENSE-OpenCC-Apache-2.0": "b534e465949558eec2597b04f5092b5e161236a68dfbfd04d547592ac3964308",
+    "crates/music-tag-core/licenses/opencc-fmmseg/LICENSE-opencc-fmmseg-MIT": "50d250a0402bf1c1b7f9e3e78c3a51888653a812a67c0a5bc111ba1f569c7649",
+    "crates/music-tag-core/licenses/opencc-fmmseg/LICENSE-rustc-hash-Apache": "95bd3988beee069fa2848f648dab43cc6e0b2add2ad6bcb17360caf749802bcc",
+    "crates/music-tag-core/licenses/opencc-fmmseg/LICENSE-rustc-hash-MIT": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652",
+    "crates/music-tag-core/licenses/opencc-fmmseg/LICENSE-ruzstd-MIT": "d715eb0d9cfe1cc0cc22577e387436aa568b31ca272a7c837004dc0cdde925b5",
+    "crates/music-tag-core/licenses/opencc-fmmseg/NOTICE-rustc-hash.md": "244b5fdb42a3d65e9ebfab910df25623b9ef90a712a373f6549f055bfab9eaf6",
+    "crates/music-tag-core/licenses/opencc-fmmseg/NOTICE-ruzstd.md": "b2c41a487f3831418273ca42d51eae47c9c951466ee8e25643ff11dd43f91c22",
+    "crates/music-tag-core/licenses/opencc-fmmseg/THIRD_PARTY_NOTICES.md": "b63a900366787e15cd5aa599fdc43284027e26d47263d40657e0ae86859becc0",
+    "crates/music-tag-core/src/batch_media.rs": "29e792a01941b1867298d1b8ec3167d43bc1210eb5f725518d845eb68719f09a",
+    "crates/music-tag-core/src/batch_tools.rs": "5af5cd4d7a64109ae29ca3203efffadb266258ad11a9506d0118f98496d98ba6",
+    "crates/music-tag-core/src/cli/catalog.rs": "f9ee2d4bbe7a0da41654de709b2b2e7ff811d5cfb54efc9d6aeaf3283e421419",
+    "crates/music-tag-core/src/cli/catalog/commands.rs": "74cd447be2f7050a5c2a8df744a14929b265fcddf63cccbf9810da2057e2fab2",
+    "crates/music-tag-core/src/cli/desktop.rs": "f2aa30614d0c499d9498909788194a900dfccbb776781e5b8906f5b21991d843",
+    "crates/music-tag-core/src/cli/local.rs": "fc9ef7dc7a99870a3342dbc17445530f1079fd69d1680c8ebca7f0e565098e76",
+    "crates/music-tag-core/src/cli/mod.rs": "616683e8bb5e87fcbdf299b8bbcfcd9d6c19b0adc526b5a50d2a2079f1c9a0c3",
+    "crates/music-tag-core/src/cli/outcome.rs": "8f99bbc84e4c4fb80fc654f2c82d3a2a4adcd3f36065233df3023f60ff617493",
+    "crates/music-tag-core/src/covers.rs": "d8fc3b3206c356efbcd6658e16a1615e3c60c04b4195b70893e2b5208cfad463",
+    "crates/music-tag-core/src/error.rs": "a5d0806d6f18c195b8725a49d520fcaa10a33f3e1e2300b68e9cd9143520c04c",
+    "crates/music-tag-core/src/files.rs": "a807228a52419ecee55497ed939c654416ac83fdb896bde06d59f4de4ef038f2",
+    "crates/music-tag-core/src/files/batch_undo.rs": "55095c3231a33d492041ef8cf60c1fca66f22cd120d4b012256bd4eedd1bc281",
+    "crates/music-tag-core/src/lib.rs": "c2838085ca3f15741d405ac7d0536c3a9e13624a327395bc9e4e7b88e56099cf",
+    "crates/music-tag-core/src/lyrics.rs": "f2e70e01d7669dd1a8520842bc2cfe97cb796e61736a7a933cc4165ca9d58c57",
+    "crates/music-tag-core/src/lyrics_timeline.rs": "3257d9f34d88bf59f015cf8e1c113b8cbe80bc1f325010b868b5ca38692aa09e",
+    "crates/music-tag-core/src/main.rs": "1d7dbc2c19a28b335536bf955dfb9d033e703f055ec1ace343f864e95633610c",
+    "crates/music-tag-core/src/matching.rs": "f176e44a9b592e0be302c51d722618ef9ae4765a1855769bbdb30abfcb0552f5",
+    "crates/music-tag-core/src/migration.rs": "e1dad6e13bdc0b75c6665e5b83606fb339d778d6543bb80b2290a372888bf0f3",
+    "crates/music-tag-core/src/online_application.rs": "85dc9f55a9a7222e172032a2a30082713a4962d4f63a18c169af321d6e608f3f",
+    "crates/music-tag-core/src/progress.rs": "bc21794af465894e2587b9f41221b7b379295cc1e8f4dff94d73055502654168",
+    "crates/music-tag-core/src/recycle.rs": "f6b54e4e3a3071c27a23bf2e491e9d231aa795341a1aca74e48a190b07c16950",
+    "crates/music-tag-core/src/settings.rs": "72b368cb10f5da3e074855f5469bfe0d2b83e26e0d3a35c490395280b1807912",
+    "crates/music-tag-core/src/source_composition.rs": "bbaff7ea8c1565088a3fd2e49225f4fce5100343e9a3fad614f3c1aa85e32433",
+    "crates/music-tag-core/src/store.rs": "9ef3c41d96d606c11fba2574923a55182d7e30ce567d187fb8d3ca01396ebfb6",
+    "crates/music-tag-core/src/text_encoding.rs": "0de592e48d5eb1ea65764521d87a7f7d1d5868f82e73ff52b53729d2489fd0e2",
+    "crates/music-tag-core/src/writer.rs": "97d5e53f08dfeaf750fe834cb80f98cac5a52f9ed03ceb47532f8572065f1bb3",
+    "crates/music-tag-core/tests/cli.rs": "7c2677681dbbe4852db6641e83586ddc589bbb1bd4795a0cb0014d222633fb9f",
+    "crates/music-tag-core/tests/local_sources_removed.rs": "277b31ae8b3ef69a83084a56fd69158ae6d6db39837edb501fab17737c5414f0",
+    "crates/music-tag-core/tests/lyrics_review.rs": "2d5b62822f807c62d61043eb66577c71e3dfccda9f47caaa278a396b7160f527",
+    "crates/music-tag-core/tests/online_application.rs": "6de8daced19646e641357973c621b761d60739219a497ac74cdd56a45b1396fa",
+    "crates/music-tag-core/tests/user_fixture_regression.rs": "ce9606e3ef42b37e5b3c1899dbf412215dbb635724181b792caca07277ea1c93",
+    "crates/music-tag-core/tests/workflows.rs": "13e098007647010f5cd48af367feeae845bdd33e17522ddbaa51bcaab0041ce7",
+    "crates/music-tag-providers/Cargo.toml": "7efa38af72d5a5e110f0ebd6498e345a1fc3f7f13be10579bbf12d8650bc0183",
+    "crates/music-tag-providers/README.md": "68ea4ee8646ef6ea60ef7ebfc0d1f18a5ce73245be918c08c3b9fbf963b6570c",
+    "crates/music-tag-providers/src/legacy_sources.rs": "b7d72fa8c59b03bc9bb56f896f7aaa73d8f20f8125497b02df373c226503fe33",
+    "crates/music-tag-providers/src/lib.rs": "e248dd077634a99f1a100398e972a9f11b1ee322210ee6de4847662243fc1899",
+    "crates/music-tag-providers/src/network.rs": "2425be9b59fd87c886c38fd38fd7c8c2e9427c395c3af19f447f137e4b57c823",
+    "crates/music-tag-providers/src/response_cache.rs": "031292e4d3fb7ee2157ee68e0bf1cace8ab239932b10e1c20555b51ac2d7629a",
+    "crates/music-tag-providers/src/tests.rs": "62519b8f2df7aac94d8e1b23fe8ea01831814696c4be8ac6953b388e0a245869",
+    "crates/music-tag-providers/src/updates.rs": "ae6c005e423f0576a86cc5103c2ffa09bcd6b2dc1d6335bb9d2638d0be1aeccd",
+    "crates/music-tag-providers/tests/fixtures/itunes.json": "76dc893a82640db5fe27b167c6f8192f606f841977b9bf85a2cfa387198e794d",
+    "crates/music-tag-providers/tests/fixtures/musicbrainz.json": "1f38d9ed6bd2e03f57d6bc50182dafaeb77c75c2837f0276a29662f188e2513b",
+    "crates/music-tag-providers/tests/fixtures/netease.json": "4a217c69d6a097574bc4639219a0229d703a089276e5cd5fdb324cb07b38c3d1",
+    "crates/music-tag-providers/tests/fixtures/qq.json": "7df4d0771668de4506567d3106e4a06f2f4d8f06a1148991779df760d269586d",
+    "crates/music-tag-taglib/Cargo.toml": "a7a95e7009485d9b9529486e49bd1534c26efb689137d74ae2efa4b6dadcc4c9",
+    "crates/music-tag-taglib/src/lib.rs": "3459b57cd895a9a80a8b46515bb489edd618aa377f7feb5adcb4b59bb9a02b66",
+    "crates/music-tag-taglib/src/native.rs": "d71e2ce55360f1d7afbf440800c54752599456a3490bce87664639e2ce6e174c",
+    "crates/music-tag-taglib/src/raw_id3.rs": "e9d86b37d4540fc9bddb27ff58d00199c8dd89af7052ec654c95163eb87c6147",
+    "crates/music-tag-taglib/tests/fixtures/README.md": "5fc2e6f37f1301d49982cd871a5d03ea28e42027c6b0e069f72c4a920cbb2655",
+    "crates/music-tag-taglib/tests/fixtures/synthetic.tak": "ee7b2aa03736943d30cfc38bb098f3eb018117949e4b8a4a9d5d53e17f70e353",
+    "crates/music-tag-taglib/tests/native_roundtrip.rs": "beb9d7ba7e71088481e71ea964e193554298d3df0b6556f23d315bacf3ab1073",
+    "docs/music-tag-v1-gap-audit.md": "d997a85c28ad93618735835ee6aaff91e2ee13fbe6fee7b61ffb6fdb94bb7116",
+    "docs/riffden-unified-acceptance.md": "fd78d7c662eeeb1b4cb64ce07d005de6d448b3da1fb09332fd5db8a67f52795e",
+    "global.json": "32f77a9cd34ddb2c1a946ab9322b13018d79f1919b1a58cd9dd834ce4638c4d8",
+    "native/taglib-bridge/CMakeLists.txt": "d3506527f8bb463032ca763606fe39902476383dad80bbde245d32153978677b",
+    "native/taglib-bridge/README.md": "05a45bb5e1167c3fd6547ec7185213a62978d0439c419df06902ac89d82aae6f",
+    "native/taglib-bridge/include/music_tag_native.h": "ed08cfd079ed791708ba33bb75c28dd7e826b31ff1fd65ef258c0983852b9b31",
+    "native/taglib-bridge/src/bridge.cpp": "b94e1f339e84bbe66214a6cadb1ac0c0ba77f54d25842cdf34e10a5bcb08a9f2",
+    "native/taglib-bridge/src/music_tag_native.def": "80cc4666407daeb922354a46bed78edd4ba54b2271a09fbd1675c9ed5bbfedee",
+    "native/taglib-bridge/src/takfile.cpp": "17244f33f9993346734303df4ab26d5cf0ba76a9ee813e3549667e9719ea9074",
+    "native/taglib-bridge/src/takfile.h": "baba74fd06d9233c18823712135bd6ef06138ae071d8dd784df4c4340b0bbf99",
+    "scripts/build-linux.ps1": "5d8d29646abf47f28ba47d2367cf92ee41e1943b94f0cb250f4e63f90d623075",
+    "scripts/build-native.ps1": "669ad7e341a2ed0018b9d3093c09605c4c0fb9736330ca42913c731af5765e63",
+    "scripts/build.ps1": "687968fd22ec2bf6c24052d179f9c510d9b6ac370f0f131d967c3740cbace9ad",
+    "scripts/dev.ps1": "a8de9ac965bc48d78ac4ac1e8e91becf9b6ff37bbcd25fe402d7b0cec555ca4b",
+    "scripts/export-brand-icon.ps1": "12af8760c8125a55859792488f64407439d4cdc3d17892a27a87426825e6c0ec",
+    "scripts/linux-usage.md": "e6eb46e375f072fad6dcb256c4c9edc9365d490756bd1cc378ac835ea10d8d65",
+    "scripts/linux.Dockerfile": "3e5ba3ded3dca8f65cad1614a998a55d332cb4d94fc8697d51e698413cb1f312",
+    "scripts/linux.Dockerfile.dockerignore": "56126a0f9dbb4f38bdc7856d3157e6ce55ab7a28bc385b93867604e576dc34f3",
+    "scripts/test-cli-desktop.ps1": "66139f04166e6609e4ec5af373c38be638c8e3688e5d4952498fc2bd9a741b09",
+    "scripts/test-import-regression.ps1": "2ea5c6aa9ab9e4beda4747fbb5c6e3609533a1dac92e4b536c34534391a350a6",
+    "scripts/test-linux.py": "d879d3bd96fd2be28b4cc56a56325a2e67ece2e17de576a3454104ecc85fd397",
+    "scripts/test-portable.py": "f93ca39878ac9bb447c174e5663a7aee2d5d2007649e708d854b8c68ccd0aa0d",
+    "scripts/test.ps1": "48085c31f58677be0edbdcc22a237c654231db643ce004077d8558eab63c7ff5",
+    "skills/riffden/SKILL.md": "b0a28bb9954db1367d94ed35817398f57805658b63ba3c33d50827156b63edeb",
+    "skills/riffden/references/usage.md": "e6ae1ab068d81f0f0d22cec407161e6b64bcee7400573277ebe732d4eb1b2838",
+    "tests/MusicTag.ImportRegression/ConfirmedFixRegression.cs": "c743148b8592ea5d737be63bebae9920f959faceb053a340b67183a010748957",
+    "tests/MusicTag.ImportRegression/MatchReviewRegression.cs": "901e57e30ffb8456dbc5947804611b1f9d13c7e69383fddf691d0427980b323a",
+    "tests/MusicTag.ImportRegression/MusicTag.ImportRegression.csproj": "e4859f13dfd3665d827100d44bf5049c24ce7d5d7b5b926076aaab3d5c14722d",
+    "tests/MusicTag.ImportRegression/OnlineRegression.cs": "5145b3d5c6a8e42a8c5c03d7300f0f5f11fe07bb7683f567e2651b2367c29548",
+    "tests/MusicTag.ImportRegression/PlatformStubs.cs": "8d85fd6f2bb6a85e0220b117d1303889e9b24d2e5937e001da6103c680e4580e",
+    "tests/MusicTag.ImportRegression/Program.cs": "ca4569623ffa35ca34387989b9e94faefb583d68cc351b1bc84d432c87406694",
+    "tests/MusicTag.ImportRegression/README.md": "8f5d86b2e023e23fbd2cbba5862e96bfb6826609b841e37c38edb16f066929f6",
+    "tests/MusicTag.ImportRegression/RecordingCoreClient.cs": "23326caf357e0dce728d6b7fd01568733617ca2618ec3beb17e82634969806fd",
+    "tests/MusicTag.ImportRegression/packages.lock.json": "0c02e9a3fdd04242271a6096c57e5de7cd903a867ec74d41ea06d400ecb44844"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "code": 200,
+  "result": {"songCount": 1, "songs": [{
+    "id": 123456, "name": "测试曲目", "artists": [{"name": "示例歌手"}, {"name": "合作歌手"}],
+    "album": {"name": "测试专辑", "publishTime": 1256860800000,
+      "picUrl": "https://p1.music.126.net/fixture/cover.jpg"}, "no": 3
+  }]}
+}

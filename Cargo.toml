@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/music-tag-core", "crates/music-tag-taglib", "crates/music-tag-providers"]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.88"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+

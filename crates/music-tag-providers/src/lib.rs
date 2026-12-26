@@ -1,0 +1,1225 @@
+//! Anonymous metadata queries against four independently maintained services.
+//! Missing lyrics/artwork stay `None`; unavailable services produce explicit errors.
+mod legacy_sources;
+mod network;
+mod response_cache;
+pub mod updates;
+
+pub use network::{create_network_limit, network_scope, with_network_concurrency};
+
+use reqwest::{Client, Response, Url};
+use response_cache::Completeness;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::OnceLock,
+    time::Duration,
+};
+use tokio::{sync::Mutex, time::Instant};
+
+struct ProviderResponse<T> {
+    value: T,
+    completeness: Completeness,
+}
+impl<T> ProviderResponse<T> {
+    fn complete(value: T) -> Self {
+        Self {
+            value,
+            completeness: Completeness::Complete,
+        }
+    }
+}
+
+/// Existing `include_lyrics=true` requests both forms, preserving the public API.
+#[derive(Clone, Copy)]
+struct LyricNeeds {
+    original: bool,
+    translation: bool,
+}
+impl From<bool> for LyricNeeds {
+    fn from(include: bool) -> Self {
+        Self {
+            original: include,
+            translation: include,
+        }
+    }
+}
+
+const USER_AGENT: &str = concat!(
+    "MusicTagRust/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/SnowBall-Bqiu/music-tag)"
+);
+const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
+/// Covers exceeding 12 MiB are rejected before they reach the tag writer.
+pub const MAX_COVER_BYTES: usize = 12 * 1024 * 1024;
+pub const DEFAULT_SEARCH_LIMIT: usize = 15;
+pub const MAX_SEARCH_LIMIT: usize = 50;
+
+#[derive(Clone, Debug)]
+pub struct SearchLimits {
+    pub default: usize,
+    pub providers: BTreeMap<String, usize>,
+}
+
+impl Default for SearchLimits {
+    fn default() -> Self {
+        Self {
+            default: DEFAULT_SEARCH_LIMIT,
+            providers: BTreeMap::new(),
+        }
+    }
+}
+
+impl SearchLimits {
+    fn for_provider(&self, provider: &str) -> usize {
+        self.providers
+            .get(provider)
+            .copied()
+            .unwrap_or(self.default)
+            .clamp(1, MAX_SEARCH_LIMIT)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchResult {
+    pub provider: String,
+    pub id: String,
+    pub title: String,
+    pub artists: Vec<String>,
+    pub album: String,
+    pub year: Option<String>,
+    pub track: Option<String>,
+    #[serde(default)]
+    pub disc: Option<String>,
+    #[serde(default)]
+    pub genre: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    pub cover_url: Option<String>,
+    pub lyrics: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_lyrics: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderError {
+    pub provider: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchResponse {
+    pub results: Vec<SearchResult>,
+    pub errors: Vec<ProviderError>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub supports_lyrics: bool,
+    pub supports_cover: bool,
+    /// QQ and NetEase expose anonymous endpoints without a stable API contract.
+    pub experimental: bool,
+}
+
+pub fn available_providers() -> Vec<ProviderInfo> {
+    let mut providers: Vec<_> = [
+        ("musicbrainz", "MusicBrainz", false, true, false),
+        ("itunes", "iTunes", false, true, false),
+        ("netease", "网易云音乐", true, true, true),
+        ("qq", "QQ 音乐", true, true, true),
+    ]
+    .into_iter()
+    .map(
+        |(id, name, supports_lyrics, supports_cover, experimental)| ProviderInfo {
+            id: id.into(),
+            name: name.into(),
+            supports_lyrics,
+            supports_cover,
+            experimental,
+        },
+    )
+    .collect();
+    providers.extend(legacy_sources::available_providers());
+    providers
+}
+
+fn canonical_provider(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "musicbrainz" | "brainz" => Some("musicbrainz"),
+        "itunes" | "apple" => Some("itunes"),
+        "netease" | "music163" | "163" | "网易云" | "网易云音乐" => Some("netease"),
+        "qq" | "qqmusic" | "qq音乐" | "qq 音乐" => Some("qq"),
+        _ => legacy_sources::canonical_provider(provider),
+    }
+}
+
+fn client() -> Result<Client, String> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .user_agent(USER_AGENT)
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(25))
+                .redirect(reqwest::redirect::Policy::limited(4))
+                .build()
+                .map_err(|e| format!("无法初始化 HTTP 客户端：{e}"))
+        })
+        .clone()
+}
+
+/// An empty provider list selects all four. Duplicate aliases are queried once.
+/// Each provider fails independently, so one unavailable service cannot hide results.
+pub async fn search(query: &str, providers: &[String]) -> SearchResponse {
+    search_with_options(query, providers, None, None).await
+}
+
+pub async fn search_with_options(
+    query: &str,
+    providers: &[String],
+    lastfm_api_key: Option<&str>,
+    itunes_country: Option<&str>,
+) -> SearchResponse {
+    search_with_limits(
+        query,
+        providers,
+        lastfm_api_key,
+        itunes_country,
+        &SearchLimits::default(),
+    )
+    .await
+}
+
+pub async fn search_with_limits(
+    query: &str,
+    providers: &[String],
+    lastfm_api_key: Option<&str>,
+    itunes_country: Option<&str>,
+    limits: &SearchLimits,
+) -> SearchResponse {
+    let query = query.trim();
+    if query.is_empty() || query.chars().count() > 512 {
+        return SearchResponse {
+            results: vec![],
+            errors: vec![ProviderError {
+                provider: "request".into(),
+                message: "搜索词不能为空，且不得超过 512 个字符".into(),
+            }],
+        };
+    }
+    let client = match client() {
+        Ok(client) => client,
+        Err(message) => {
+            return SearchResponse {
+                results: vec![],
+                errors: vec![ProviderError {
+                    provider: "request".into(),
+                    message,
+                }],
+            };
+        }
+    };
+    let defaults = ["musicbrainz", "itunes", "netease", "qq"].map(String::from);
+    let requested = if providers.is_empty() {
+        &defaults[..]
+    } else {
+        providers
+    };
+    let mut response = SearchResponse::default();
+    let mut seen = HashSet::new();
+    // join! keeps all requests cancellable with this future, without detached tasks.
+    let mut selected = [false; 8];
+    for provider in requested {
+        if let Some(id) = canonical_provider(provider) {
+            if seen.insert(id) {
+                selected[match id {
+                    "musicbrainz" => 0,
+                    "itunes" => 1,
+                    "netease" => 2,
+                    "qq" => 3,
+                    "kugou" => 4,
+                    "kuwo" => 5,
+                    "lastfm" => 6,
+                    "vgmdb" => 7,
+                    _ => unreachable!(),
+                }] = true;
+            }
+        } else {
+            response.errors.push(ProviderError {
+                provider: provider.clone(),
+                message: "不支持的数据源".into(),
+            });
+        }
+    }
+    let (mb, it, ne, qq, kg, kw, lf, vg) = tokio::join!(
+        search_selected(
+            &client,
+            "musicbrainz",
+            query,
+            selected[0],
+            itunes_country,
+            limits.for_provider("musicbrainz")
+        ),
+        search_selected(
+            &client,
+            "itunes",
+            query,
+            selected[1],
+            itunes_country,
+            limits.for_provider("itunes")
+        ),
+        search_selected(
+            &client,
+            "netease",
+            query,
+            selected[2],
+            itunes_country,
+            limits.for_provider("netease")
+        ),
+        search_selected(
+            &client,
+            "qq",
+            query,
+            selected[3],
+            itunes_country,
+            limits.for_provider("qq")
+        ),
+        search_legacy_selected(
+            &client,
+            "kugou",
+            query,
+            selected[4],
+            lastfm_api_key,
+            limits.for_provider("kugou")
+        ),
+        search_legacy_selected(
+            &client,
+            "kuwo",
+            query,
+            selected[5],
+            lastfm_api_key,
+            limits.for_provider("kuwo")
+        ),
+        search_legacy_selected(
+            &client,
+            "lastfm",
+            query,
+            selected[6],
+            lastfm_api_key,
+            limits.for_provider("lastfm")
+        ),
+        search_legacy_selected(
+            &client,
+            "vgmdb",
+            query,
+            selected[7],
+            lastfm_api_key,
+            limits.for_provider("vgmdb")
+        ),
+    );
+    for (provider, outcome) in [
+        ("musicbrainz", mb),
+        ("itunes", it),
+        ("netease", ne),
+        ("qq", qq),
+        ("kugou", kg),
+        ("kuwo", kw),
+        ("lastfm", lf),
+        ("vgmdb", vg),
+    ] {
+        match outcome {
+            Ok(mut results) => response.results.append(&mut results),
+            Err(message) => response.errors.push(ProviderError {
+                provider: provider.into(),
+                message,
+            }),
+        }
+    }
+    response
+}
+
+async fn search_legacy_selected(
+    client: &Client,
+    provider: &str,
+    query: &str,
+    enabled: bool,
+    lastfm_api_key: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchResult>, String> {
+    if !enabled {
+        return Ok(vec![]);
+    }
+    let key = response_cache::Key::search(provider, query, None, lastfm_api_key, limit);
+    if let Some(songs) = response_cache::get(&key).await {
+        return Ok(songs);
+    }
+    let response = legacy_sources::search(client, provider, query, lastfm_api_key, limit).await?;
+    response_cache::put(key, response.value.clone(), response.completeness).await;
+    Ok(response.value)
+}
+
+async fn search_selected(
+    client: &Client,
+    provider: &str,
+    query: &str,
+    enabled: bool,
+    itunes_country: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchResult>, String> {
+    if !enabled {
+        return Ok(vec![]);
+    }
+    let key =
+        response_cache::Key::search(provider, query, Some(country(itunes_country)), None, limit);
+    if let Some(songs) = response_cache::get(&key).await {
+        return Ok(songs);
+    }
+    let limit_parameter = limit.to_string();
+    let body = match provider {
+        "musicbrainz" => {
+            get_json(
+                client,
+                provider,
+                "https://musicbrainz.org/ws/2/recording/",
+                &[
+                    ("query", query),
+                    ("fmt", "json"),
+                    ("limit", &limit_parameter),
+                ],
+            )
+            .await?
+        }
+        "itunes" => {
+            get_json(
+                client,
+                provider,
+                "https://itunes.apple.com/search",
+                &[
+                    ("term", query),
+                    ("media", "music"),
+                    ("entity", "song"),
+                    ("limit", &limit_parameter),
+                    ("country", country(itunes_country)),
+                ],
+            )
+            .await?
+        }
+        "netease" => {
+            get_json(
+                client,
+                provider,
+                "https://music.163.com/api/search/get/web",
+                &[
+                    ("s", query),
+                    ("type", "1"),
+                    ("limit", &limit_parameter),
+                    ("offset", "0"),
+                ],
+            )
+            .await?
+        }
+        "qq" => qq_request(
+            client,
+            json!({"req_0": {
+                "method": "DoSearchForQQMusicDesktop", "module": "music.search.SearchCgiService",
+                "param": {"search_type": 0, "query": query, "page_num": 1, "num_per_page": limit}
+            }}),
+        )
+        .await?,
+        _ => return Err("不支持的数据源".into()),
+    };
+    let songs = parse_search(provider, &body, limit)?;
+    response_cache::put(key, songs.clone(), Completeness::Complete).await;
+    Ok(songs)
+}
+
+fn country(value: Option<&str>) -> &str {
+    value
+        .filter(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic()))
+        .unwrap_or("US")
+}
+
+async fn get_json(
+    client: &Client,
+    provider: &str,
+    url: &str,
+    params: &[(&str, &str)],
+) -> Result<Value, String> {
+    if url.starts_with("https://musicbrainz.org/ws/2/") {
+        return musicbrainz_json(client, url, params).await;
+    }
+    let _network = network::acquire_for(provider).await?;
+    let response = client
+        .get(url)
+        .query(params)
+        .send()
+        .await
+        .map_err(network_error)?;
+    read_json(response).await
+}
+
+// MusicBrainz uses 503 for rate limits as well as temporary server overload.
+// Keep retries within a fixed budget and reuse successful responses instead of
+// repeating lookups for the same selected recording.
+async fn musicbrainz_json(
+    client: &Client,
+    url: &str,
+    params: &[(&str, &str)],
+) -> Result<Value, String> {
+    static CACHE: OnceLock<Mutex<Vec<(String, Instant, Value)>>> = OnceLock::new();
+    let mut request_url = Url::parse(url).map_err(|e| e.to_string())?;
+    request_url
+        .query_pairs_mut()
+        .extend_pairs(params.iter().copied());
+    let key = request_url.to_string();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let mut entries = cache.lock().await;
+        entries.retain(|(_, time, _)| time.elapsed() < Duration::from_secs(600));
+        if let Some((_, _, value)) = entries.iter().find(|(cached, _, _)| cached == &key) {
+            return Ok(value.clone());
+        }
+    }
+    let fetched = tokio::time::timeout(Duration::from_secs(22), async {
+        for attempt in 0..3u32 {
+            let permit = network::acquire_for("musicbrainz").await?;
+            match client.get(request_url.clone()).timeout(Duration::from_secs(7)).send().await {
+                Ok(response) => {
+                    if matches!(response.status().as_u16(), 429 | 502 | 503 | 504) {
+                        let status = response.status().as_u16();
+                        if attempt == 2 { return Err(format!("MusicBrainz 暂时繁忙（HTTP {status}），请稍后重试；已有搜索资料仍可填入")); }
+                        let wait = response.headers().get("Retry-After").and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<u64>().ok()).unwrap_or(2u64 << attempt);
+                        if wait > 10 { return Err(format!("MusicBrainz 要求稍后重试（{wait} 秒），已有搜索资料仍可填入")); }
+                        drop(response);
+                        drop(permit);
+                        tokio::time::sleep(Duration::from_secs(wait.max(1))).await;
+                    } else {
+                        return read_json(response).await;
+                    }
+                }
+                Err(error) if (error.is_timeout() || error.is_connect()) && attempt < 2 => {
+                    drop(permit);
+                    tokio::time::sleep(Duration::from_secs(2u64 << attempt)).await;
+                }
+                Err(error) => return Err(format!("MusicBrainz：{}", network_error(error))),
+            }
+        }
+        unreachable!()
+    }).await.map_err(|_| "MusicBrainz 请求超时，已停止等待；已有搜索资料仍可填入".to_owned())??;
+    let mut entries = cache.lock().await;
+    if entries.len() >= 32 {
+        entries.remove(0);
+    }
+    entries.push((key, Instant::now(), fetched.clone()));
+    Ok(fetched)
+}
+
+async fn qq_request(client: &Client, payload: Value) -> Result<Value, String> {
+    let _network = network::acquire_for("qq").await?;
+    let response = client
+        .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
+        .header("Referer", "https://y.qq.com/")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(network_error)?;
+    read_json(response).await
+}
+
+fn network_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "请求超时，请稍后重试".into()
+    } else if error.is_connect() {
+        "无法连接数据源，请检查网络连接".into()
+    } else {
+        format!("网络请求失败：{error}")
+    }
+}
+
+async fn read_json(response: Response) -> Result<Value, String> {
+    let bytes = read_limited(response, MAX_JSON_BYTES).await?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| "数据源未返回有效 JSON，接口可能已改变或需要登录".into())
+}
+
+async fn read_limited(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {
+    let status = response.status();
+    if !status.is_success() {
+        return Err(match status.as_u16() {
+            401 | 403 => "数据源拒绝匿名请求，可能需要凭据或触发了访问限制".into(),
+            429 => "数据源请求过于频繁，请稍后重试".into(),
+            _ => format!("数据源返回 HTTP {}", status.as_u16()),
+        });
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(format!("响应超过 {} 字节限制", limit));
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        if chunk.len() > limit.saturating_sub(data.len()) {
+            return Err(format!("响应超过 {} 字节限制", limit));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+fn parse_search(provider: &str, root: &Value, limit: usize) -> Result<Vec<SearchResult>, String> {
+    let songs = match provider {
+        "musicbrainz" => root.get("recordings").and_then(Value::as_array),
+        "itunes" => root.get("results").and_then(Value::as_array),
+        "netease" => {
+            require_code(root, "/code", 200)?;
+            // NetEase legitimately omits songs when the result count is zero.
+            if root.pointer("/result/songCount").and_then(Value::as_u64) == Some(0) {
+                return Ok(vec![]);
+            }
+            root.pointer("/result/songs").and_then(Value::as_array)
+        }
+        "qq" => {
+            require_code(root, "/code", 0)?;
+            require_code(root, "/req_0/code", 0)?;
+            root.pointer("/req_0/data/body/song/list")
+                .and_then(Value::as_array)
+        }
+        _ => return Err("不支持的数据源".into()),
+    }
+    .ok_or_else(|| "数据源响应缺少歌曲列表，接口可能已改变".to_string())?;
+    let results: Vec<_> = songs
+        .iter()
+        .filter_map(|song| parse_song(provider, song))
+        .take(limit)
+        .collect();
+    if !songs.is_empty() && results.is_empty() {
+        // Apple lookup may legitimately return an album/artist for a non-song ID.
+        if provider == "itunes" && songs.iter().all(|song| text(song, "kind") != "song") {
+            return Ok(results);
+        }
+        return Err("数据源歌曲记录缺少有效 ID 或标题，接口可能已改变".into());
+    }
+    Ok(results)
+}
+
+fn require_code(root: &Value, path: &str, expected: i64) -> Result<(), String> {
+    match root.pointer(path).and_then(Value::as_i64) {
+        Some(code) if code == expected => Ok(()),
+        Some(code) => Err(format!(
+            "数据源返回错误码 {code}，匿名接口可能受限或需要凭据"
+        )),
+        None => Err("数据源响应缺少状态码，接口可能已改变".into()),
+    }
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+fn nonempty(value: String) -> Option<String> {
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+fn number(value: &Value, key: &str) -> Option<String> {
+    let value = value.get(key)?;
+    if let Some(number) = value.as_u64().filter(|n| *n > 0) {
+        Some(number.to_string())
+    } else {
+        value.as_str().and_then(|s| nonempty(s.into()))
+    }
+}
+fn year(value: &str) -> Option<String> {
+    value
+        .get(..4)
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_owned)
+}
+fn artists(value: &Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|artist| nonempty(text(artist, "name")))
+        .collect()
+}
+
+fn parse_song(provider: &str, song: &Value) -> Option<SearchResult> {
+    let mut result = SearchResult {
+        provider: provider.into(),
+        ..SearchResult::default()
+    };
+    match provider {
+        "musicbrainz" => {
+            result.id = text(song, "id");
+            result.title = text(song, "title");
+            result.artists = song
+                .get("artist-credit")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|credit| {
+                    nonempty(text(credit, "name"))
+                        .or_else(|| nonempty(text(&credit["artist"], "name")))
+                })
+                .collect();
+            let release = song
+                .get("releases")
+                .and_then(Value::as_array)
+                .and_then(|v| v.first());
+            if let Some(release) = release {
+                result.album = text(release, "title");
+                result.year = year(&text(release, "date"));
+                let release_id = text(release, "id");
+                if valid_mbid(&release_id) {
+                    result.cover_url = Some(format!(
+                        "https://coverartarchive.org/release/{release_id}/front-500"
+                    ));
+                }
+                result.track = release
+                    .pointer("/media/0/track/0/number")
+                    .and_then(Value::as_str)
+                    .and_then(|s| nonempty(s.into()));
+                result.disc = release
+                    .pointer("/media/0/position")
+                    .and_then(positive_number);
+            }
+            if result.year.is_none() {
+                result.year = year(&text(song, "first-release-date"));
+            }
+            result.genre = song
+                .get("genres")
+                .and_then(Value::as_array)
+                .and_then(|genres| {
+                    genres
+                        .iter()
+                        .find_map(|genre| nonempty(text(genre, "name")))
+                });
+            result.url = Some(format!("https://musicbrainz.org/recording/{}", result.id));
+        }
+        "itunes" => {
+            if text(song, "kind") != "song" {
+                return None;
+            }
+            result.id = number(song, "trackId")?;
+            result.title = text(song, "trackName");
+            result.artists = nonempty(text(song, "artistName")).into_iter().collect();
+            result.album = text(song, "collectionName");
+            result.year = year(&text(song, "releaseDate"));
+            result.track = number(song, "trackNumber");
+            result.disc = song.get("discNumber").and_then(positive_number);
+            result.genre = nonempty(text(song, "primaryGenreName"));
+            result.cover_url = nonempty(text(song, "artworkUrl100"));
+            result.url = nonempty(text(song, "trackViewUrl"));
+        }
+        "netease" => {
+            result.id = number(song, "id")?;
+            result.title = text(song, "name");
+            result.artists = artists(
+                song,
+                if song.get("artists").is_some() {
+                    "artists"
+                } else {
+                    "ar"
+                },
+            );
+            let album = song
+                .get("album")
+                .or_else(|| song.get("al"))
+                .unwrap_or(&Value::Null);
+            result.album = text(album, "name");
+            result.cover_url = nonempty(text(album, "picUrl"));
+            result.year = album
+                .get("publishTime")
+                .and_then(Value::as_i64)
+                .and_then(year_from_millis);
+            result.track = number(song, "no");
+            result.disc = song.get("cd").and_then(disc_number);
+            result.url = Some(format!("https://music.163.com/song?id={}", result.id));
+        }
+        "qq" => {
+            result.id = text(song, "mid");
+            result.title = nonempty(text(song, "title")).unwrap_or_else(|| text(song, "name"));
+            result.artists = artists(song, "singer");
+            let album = &song["album"];
+            result.album = nonempty(text(album, "title")).unwrap_or_else(|| text(album, "name"));
+            result.year =
+                year(&text(song, "time_public")).or_else(|| year(&text(album, "time_public")));
+            result.track = number(song, "index_album");
+            result.disc = song.get("index_cd").and_then(positive_number);
+            result.genre = song.get("genre").and_then(qq_genre);
+            // QQ's subtitle is the same explicit comment source used by v1.
+            // Do not use lyrics, album descriptions or fabricated 163 keys.
+            result.comment = nonempty(text(song, "subtitle"));
+            let album_mid = text(album, "mid");
+            if valid_qq_mid(&album_mid) {
+                result.cover_url = Some(format!(
+                    "https://y.qq.com/music/photo_new/T002R800x800M000{album_mid}.jpg"
+                ));
+            }
+            result.url = Some(format!("https://y.qq.com/n/ryqq/songDetail/{}", result.id));
+        }
+        _ => return None,
+    }
+    if result.id.is_empty() || result.title.trim().is_empty() {
+        None
+    } else {
+        Some(result)
+    }
+}
+
+fn positive_number(value: &Value) -> Option<String> {
+    let number = value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse::<u64>().ok())?;
+    (number > 0).then(|| number.to_string())
+}
+
+fn disc_number(value: &Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        let text = text.trim();
+        if let Some((disc, total)) = text.split_once('/') {
+            let disc = disc.trim().parse::<u32>().ok()?;
+            let total = total.trim().parse::<u32>().ok()?;
+            return (disc > 0 && disc <= total).then(|| disc.to_string());
+        }
+    }
+    positive_number(value)
+}
+
+fn qq_genre(value: &Value) -> Option<String> {
+    // Numeric mapping preserved from v1's IndexerWriter.InstantiateInfo.
+    // Unknown service codes stay absent rather than becoming numeric tag text.
+    let code = value.as_u64().or_else(|| value.as_str()?.parse().ok());
+    if let Some(code) = code {
+        return Some(
+            match code {
+                1 => "Pop",
+                2 => "Classical",
+                3 => "Jazz",
+                15 => "Blues",
+                19 => "Country",
+                20 => "Dance",
+                21 => "Easy Listening",
+                22 => "Electronic",
+                23 => "Folk",
+                27 => "Latin",
+                28 => "Metal",
+                31 => "New Age",
+                33 => "R&B",
+                34 => "Rap",
+                36 => "Rock",
+                37 => "Soundtrack",
+                39 => "World Music",
+                50 => "Alternative",
+                65 => "Religious",
+                _ => return None,
+            }
+            .into(),
+        );
+    }
+    None
+}
+
+// Civil-calendar conversion avoids a heavyweight date dependency for one field.
+fn year_from_millis(timestamp: i64) -> Option<String> {
+    if timestamp <= 0 {
+        return None;
+    }
+    let days = timestamp.div_euclid(86_400_000) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    y += i64::from(m <= 2);
+    (1..=9999).contains(&y).then(|| format!("{y:04}"))
+}
+
+fn valid_mbid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, b)| {
+            if [8, 13, 18, 23].contains(&index) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+fn valid_qq_mid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+fn valid_numeric_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Fetch metadata independently of optional lyric downloads. Optional failures
+/// are reported in warnings so usable metadata does not disappear.
+pub async fn fetch_details(provider: &str, id: &str) -> Result<SearchResult, String> {
+    fetch_details_with_options(provider, id, true).await
+}
+
+pub async fn fetch_details_with_options(
+    provider: &str,
+    id: &str,
+    include_lyrics: bool,
+) -> Result<SearchResult, String> {
+    fetch_details_with_credentials(provider, id, include_lyrics, None, None).await
+}
+
+pub async fn fetch_details_with_credentials(
+    provider: &str,
+    id: &str,
+    include_lyrics: bool,
+    lastfm_api_key: Option<&str>,
+    itunes_country: Option<&str>,
+) -> Result<SearchResult, String> {
+    let provider = canonical_provider(provider).ok_or("不支持的数据源")?;
+    let id = id.trim();
+    if id.is_empty() || id.len() > 4096 || id.contains('\0') {
+        return Err("无效的歌曲 ID".into());
+    }
+    let key = response_cache::Key::details(
+        provider,
+        id,
+        include_lyrics,
+        Some(country(itunes_country)),
+        lastfm_api_key,
+    );
+    if let Some(songs) = response_cache::get(&key).await {
+        if let Some(song) = songs.into_iter().next() {
+            return Ok(song);
+        }
+    }
+    let response =
+        fetch_details_uncached(provider, id, include_lyrics, lastfm_api_key, itunes_country)
+            .await?;
+    response_cache::put(key, vec![response.value.clone()], response.completeness).await;
+    Ok(response.value)
+}
+
+async fn fetch_details_uncached(
+    provider: &str,
+    id: &str,
+    include_lyrics: bool,
+    lastfm_api_key: Option<&str>,
+    itunes_country: Option<&str>,
+) -> Result<ProviderResponse<SearchResult>, String> {
+    if matches!(provider, "kugou" | "kuwo" | "lastfm" | "vgmdb") {
+        return legacy_sources::fetch_details(
+            &client()?,
+            provider,
+            id,
+            include_lyrics,
+            lastfm_api_key,
+        )
+        .await;
+    }
+    if !match provider {
+        "musicbrainz" => valid_mbid(id),
+        "qq" => valid_qq_mid(id),
+        _ => valid_numeric_id(id),
+    } {
+        return Err("无效的歌曲 ID".into());
+    }
+    let client = client()?;
+    match provider {
+        "musicbrainz" => {
+            let body = get_json(
+                &client,
+                provider,
+                &format!("https://musicbrainz.org/ws/2/recording/{id}"),
+                &[("fmt", "json"), ("inc", "artists+releases")],
+            )
+            .await?;
+            parse_song(provider, &body)
+                .map(ProviderResponse::complete)
+                .ok_or_else(|| "未找到歌曲详情".into())
+        }
+        "itunes" => {
+            let body = get_json(
+                &client,
+                provider,
+                "https://itunes.apple.com/lookup",
+                &[
+                    ("id", id),
+                    ("entity", "song"),
+                    ("country", country(itunes_country)),
+                ],
+            )
+            .await?;
+            parse_search(provider, &body, DEFAULT_SEARCH_LIMIT)?
+                .into_iter()
+                .find(|song| song.id == id)
+                .map(ProviderResponse::complete)
+                .ok_or_else(|| "未找到歌曲详情".into())
+        }
+        "netease" => {
+            let ids = format!("[{id}]");
+            let body = get_json(
+                &client,
+                provider,
+                "https://music.163.com/api/song/detail/",
+                &[("id", id), ("ids", &ids)],
+            )
+            .await?;
+            require_code(&body, "/code", 200)?;
+            let mut song = body
+                .get("songs")
+                .and_then(Value::as_array)
+                .and_then(|songs| songs.iter().find_map(|song| parse_song(provider, song)))
+                .ok_or("未找到歌曲详情")?;
+            if !include_lyrics {
+                return Ok(ProviderResponse::complete(song));
+            }
+            let mut completeness = Completeness::Complete;
+            let lyric_result = get_json(
+                &client,
+                provider,
+                "https://music.163.com/api/song/lyric",
+                &[("id", id), ("lv", "-1"), ("kv", "-1"), ("tv", "-1")],
+            )
+            .await
+            .and_then(|lyric| {
+                require_code(&lyric, "/code", 200)?;
+                Ok(lyric)
+            });
+            match lyric_result {
+                Ok(lyric) => {
+                    song.lyrics = lyric
+                        .pointer("/lrc/lyric")
+                        .and_then(Value::as_str)
+                        .and_then(|s| nonempty(s.into()));
+                    song.translated_lyrics = lyric
+                        .pointer("/tlyric/lyric")
+                        .and_then(Value::as_str)
+                        .and_then(|s| nonempty(s.into()));
+                }
+                Err(error) => {
+                    completeness = Completeness::Partial;
+                    song.warnings
+                        .push(format!("歌词获取失败，歌曲资料仍可使用：{error}"));
+                }
+            }
+            Ok(ProviderResponse {
+                value: song,
+                completeness,
+            })
+        }
+        "qq" => {
+            let body = qq_request(&client, json!({"req_0": {"module": "music.pf_song_detail_svr", "method": "get_song_detail_yqq", "param": {"song_mid": id}}})).await?;
+            require_code(&body, "/code", 0)?;
+            require_code(&body, "/req_0/code", 0)?;
+            let mut song = body
+                .pointer("/req_0/data/track_info")
+                .and_then(|song| parse_song(provider, song))
+                .ok_or("未找到歌曲详情")?;
+            if !include_lyrics {
+                return Ok(ProviderResponse::complete(song));
+            }
+            let mut completeness = Completeness::Complete;
+            let lyric_result = async {
+                let _network = network::acquire_for(provider).await?;
+                let response = client
+                    .get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
+                    .header("Referer", "https://y.qq.com/")
+                    .query(&[("songmid", id), ("format", "json"), ("nobase64", "1")])
+                    .send()
+                    .await
+                    .map_err(network_error)?;
+                let lyric = read_json(response).await?;
+                require_code(&lyric, "/code", 0)?;
+                Ok::<Value, String>(lyric)
+            }
+            .await;
+            match lyric_result {
+                Ok(lyric) => {
+                    song.lyrics = nonempty(decode_lyric_entities(&text(&lyric, "lyric")));
+                    song.translated_lyrics =
+                        nonempty(decode_lyric_entities(&text(&lyric, "trans")));
+                }
+                Err(error) => {
+                    completeness = Completeness::Partial;
+                    song.warnings
+                        .push(format!("歌词获取失败，歌曲资料仍可使用：{error}"));
+                }
+            }
+            Ok(ProviderResponse {
+                value: song,
+                completeness,
+            })
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn decode_lyric_entities(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut remaining = input;
+    while let Some(index) = remaining.find('&') {
+        output.push_str(&remaining[..index]);
+        remaining = &remaining[index..];
+        if let Some(end) = remaining.find(';').filter(|end| *end <= 12) {
+            let entity = &remaining[1..end];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(decoded) = decoded {
+                output.push(decoded);
+                remaining = &remaining[end + 1..];
+                continue;
+            }
+        }
+        output.push('&');
+        remaining = &remaining[1..];
+    }
+    output.push_str(remaining);
+    output
+}
+
+fn allowed_cover_url(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|p| p != 443)
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    [
+        "mzstatic.com",
+        "music.126.net",
+        "music.163.com",
+        "y.qq.com",
+        "y.gtimg.cn",
+        "qpic.cn",
+        "coverartarchive.org",
+        "archive.org",
+        "kugou.com",
+        "kuwo.cn",
+        "lastfm.freetls.fastly.net",
+        "lastfm-img2.akamaized.net",
+        "vgmdb.net",
+        "vgm.io",
+    ]
+    .iter()
+    .any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+/// Only HTTPS artwork hosts used by the four providers are accepted. Every
+/// redirect is checked as well; the body has a hard streaming size limit.
+pub async fn download_cover(url: &str) -> Result<Vec<u8>, String> {
+    static CACHE: OnceLock<Mutex<Vec<(String, Instant, Vec<u8>)>>> = OnceLock::new();
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    let url = Url::parse(url).map_err(|_| "无效的封面 URL")?;
+    if !allowed_cover_url(&url) {
+        return Err("封面必须使用已支持音乐平台的 HTTPS 图片地址".into());
+    }
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let mut entries = cache.lock().await;
+        entries.retain(|(_, time, _)| time.elapsed() < Duration::from_secs(1800));
+        if let Some((_, _, bytes)) = entries.iter().find(|(key, _, _)| key == url.as_str()) {
+            return Ok(bytes.clone());
+        }
+    }
+    let client = CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .user_agent(USER_AGENT)
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(12))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 5 {
+                        attempt.error("封面重定向过多")
+                    } else if !allowed_cover_url(attempt.url()) {
+                        attempt.error("封面重定向到不支持的地址")
+                    } else {
+                        attempt.follow()
+                    }
+                }))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let _network = network::acquire().await?;
+    let response = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|error| format!("封面服务：{}", network_error(error)))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("所选发行版本没有可下载的封面".into());
+    }
+    if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return Err("封面服务暂时繁忙（HTTP 503），歌曲标签资料仍可使用".into());
+    }
+    let bytes = read_limited(response, MAX_COVER_BYTES).await?;
+    // Validate actual bytes; HTML error pages must never become embedded covers.
+    if !is_supported_image(&bytes) {
+        return Err("封面响应不是支持的 JPEG、PNG、GIF 或 WebP 图片".into());
+    }
+    let mut entries = cache.lock().await;
+    while entries
+        .iter()
+        .map(|(_, _, bytes)| bytes.len())
+        .sum::<usize>()
+        + bytes.len()
+        > 32 * 1024 * 1024
+    {
+        if entries.is_empty() {
+            break;
+        }
+        entries.remove(0);
+    }
+    entries.push((url.to_string(), Instant::now(), bytes.clone()));
+    Ok(bytes)
+}
+
+fn is_supported_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
+
+#[cfg(test)]
+mod tests;

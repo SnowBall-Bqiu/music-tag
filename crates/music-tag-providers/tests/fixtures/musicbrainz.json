@@ -1,0 +1,13 @@
+{
+  "recordings": [{
+    "id": "11111111-2222-4333-8444-555555555555",
+    "title": "Fixture Song",
+    "artist-credit": [{"name": "Example Artist", "artist": {"name": "Example Artist"}}],
+    "first-release-date": "1998-05-04",
+    "releases": [{
+      "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "title": "Fixture Album", "date": "1999-10-31",
+      "media": [{"track": [{"number": "03"}]}]
+    }]
+  }]
+}

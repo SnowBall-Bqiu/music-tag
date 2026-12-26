@@ -1,0 +1,27 @@
+LIBRARY music_tag_native
+EXPORTS
+    mt_abi_version
+    mt_last_error
+    mt_open
+    mt_open_summary
+    mt_has_pictures
+    mt_has_video
+    mt_close
+    mt_get_audio_info
+    mt_format
+    mt_tag_format_count
+    mt_tag_format
+    mt_property_count
+    mt_property_key
+    mt_property_value_count
+    mt_property_value
+    mt_picture_count
+    mt_picture_mime
+    mt_picture_description
+    mt_picture_type
+    mt_picture_data
+    mt_clear
+    mt_set_property
+    mt_clear_pictures
+    mt_add_picture
+    mt_save

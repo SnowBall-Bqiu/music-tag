@@ -1,0 +1,7 @@
+{
+  "code": 0, "req_0": {"code": 0, "data": {"body": {"song": {"list": [{
+    "mid": "001ExampleMid", "title": "Fixture Song", "name": "Fixture Song",
+    "singer": [{"name": "Example Artist"}], "time_public": "1999-10-31", "index_album": 3,
+    "album": {"mid": "002ExampleAlb", "name": "Fixture Album", "title": "Fixture Album"}
+  }]}}}}
+}

@@ -1,0 +1,270 @@
+using System.Text.Json;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage;
+using Windows.Storage.Streams;
+using Windows.System;
+
+namespace MusicTag.WinUI;
+
+public sealed partial class MainWindow
+{
+    private async void OnOpenCoverSearch(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
+    {
+        string[] originalSelection = ViewModel.Selection.Select(file => file.Path).ToArray();
+        var query = new TextBox { PlaceholderText = L10n.T("输入歌曲、专辑或艺术家"), Text = ViewModel.SearchQuery };
+        var kind = new ComboBox { SelectedValuePath = "Tag", MinWidth = 120 };
+        kind.Items.Add(new ComboBoxItem { Content = L10n.T("歌曲"), Tag = "song" });
+        kind.Items.Add(new ComboBoxItem { Content = L10n.T("专辑"), Tag = "album" });
+        kind.Items.Add(new ComboBoxItem { Content = L10n.T("艺术家"), Tag = "artist" });
+        kind.SelectedIndex = 0;
+        var search = new Button { Content = L10n.T("搜索") };
+        var cancel = new Button { Content = L10n.T("取消搜索"), IsEnabled = false };
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var control in new UIElement[] { kind, search, cancel }) controls.Children.Add(control);
+        var providers = CreateOnlineProviderSelector(out var applyProviders);
+        var results = new ListView { SelectionMode = ListViewSelectionMode.Single, Height = 216 };
+        results.ItemTemplate = (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
+            "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><StackPanel Padding='4,6'><TextBlock Text='{Binding Title}' FontWeight='SemiBold'/><TextBlock Text='{Binding Subtitle}' FontSize='12' Opacity='0.7' TextWrapping='Wrap'/></StackPanel></DataTemplate>");
+        var thumbnail = new Image { Height = 128, Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
+        var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var content = new StackPanel { Spacing = 10 };
+        foreach (var item in new UIElement[] { query, controls, providers, message, results, thumbnail })
+            content.Children.Add(item);
+        var scroll = new ScrollViewer { Content = content };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = L10n.T("在线查找封面"), Content = scroll,
+            PrimaryButtonText = L10n.T("加入编辑区"), CloseButtonText = L10n.T("关闭"),
+            IsPrimaryButtonEnabled = false
+        };
+
+        var pictures = new Dictionary<SearchResult, Picture>();
+        Picture? selectedPicture = null;
+        Picture? approvedPicture = null;
+        bool loading = false;
+        void SetLoading(bool value)
+        {
+            loading = value;
+            query.IsEnabled = kind.IsEnabled = search.IsEnabled = results.IsEnabled = !value;
+            if (providers is Panel panel)
+                foreach (var control in panel.Children.OfType<Control>()) control.IsEnabled = !value;
+            cancel.IsEnabled = value;
+            dialog.IsPrimaryButtonEnabled = !value && selectedPicture is not null && originalSelection.Length > 0;
+        }
+
+        async Task LoadThumbnailAsync()
+        {
+            if (loading || IsAgentActive) return;
+            selectedPicture = null;
+            thumbnail.Source = null;
+            thumbnail.Visibility = Visibility.Collapsed;
+            dialog.IsPrimaryButtonEnabled = false;
+            if (results.SelectedItem is not SearchResult candidate || string.IsNullOrWhiteSpace(candidate.CoverUrl)) return;
+            SetLoading(true);
+            try
+            {
+                bool loaded = await ViewModel.RunAsync("正在载入封面预览…", async () =>
+                {
+                    if (!pictures.TryGetValue(candidate, out var picture))
+                    {
+                        picture = await ViewModel.Core.ExecuteAsync<Picture>("cover_download", new { url = candidate.CoverUrl });
+                        pictures[candidate] = picture;
+                    }
+                    using var stream = new InMemoryRandomAccessStream();
+                    using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+                    {
+                        writer.WriteBytes(picture.Data);
+                        await writer.StoreAsync();
+                    }
+                    stream.Seek(0);
+                    var source = new BitmapImage { DecodePixelWidth = 256 };
+                    await source.SetSourceAsync(stream);
+                    thumbnail.Source = source;
+                    thumbnail.Visibility = Visibility.Visible;
+                    selectedPicture = picture;
+                });
+                if (!loaded) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
+            }
+            finally { SetLoading(false); }
+        }
+
+        async Task SearchAsync()
+        {
+            if (loading || IsAgentActive) return;
+            SetLoading(true);
+            pictures.Clear();
+            selectedPicture = null;
+            results.ItemsSource = null;
+            thumbnail.Source = null;
+            thumbnail.Visibility = Visibility.Collapsed;
+            try
+            {
+                bool searched = await ViewModel.RunAsync("正在搜索在线封面…", async () =>
+                {
+                    if (string.IsNullOrWhiteSpace(query.Text))
+                        throw new InvalidOperationException(L10n.T("请输入歌曲、专辑或艺术家"));
+                    applyProviders();
+                    var activeProviders = ViewModel.OnlineCoverProviders();
+                    if (activeProviders.Length == 0)
+                        throw new InvalidOperationException(L10n.T("请至少选择一个搜索来源。"));
+                    var data = await ViewModel.Core.ExecuteAsync("cover_search",
+                        new { query = query.Text, kind = kind.SelectedValue as string ?? "song", providers = activeProviders });
+                    var candidates = data.GetProperty("results").Deserialize<SearchResult[]>(CoreClient.JsonOptions) ?? [];
+                    results.ItemsSource = candidates;
+                    var errors = data.GetProperty("errors").EnumerateArray()
+                        .Select(error => $"{error.GetProperty("provider").GetString()}: {error.GetProperty("message").GetString()}");
+                    message.Text = string.Join("\n", errors.Prepend(
+                        string.Format(L10n.T("找到 {0} 张可用封面。"), candidates.Length)));
+                });
+                if (!searched) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
+            }
+            finally { SetLoading(false); }
+            if (results.Items.Count != 0) results.SelectedIndex = 0;
+        }
+
+        results.SelectionChanged += async (_, _) => await LoadThumbnailAsync();
+        search.Click += async (_, _) => await SearchAsync();
+        query.KeyDown += async (_, args) =>
+        {
+            if (args.Key != VirtualKey.Enter) return;
+            args.Handled = true;
+            await SearchAsync();
+        };
+        cancel.Click += async (_, _) => await ViewModel.CancelAsync();
+        dialog.Closing += async (_, args) =>
+        {
+            if (!loading) return;
+            args.Cancel = true;
+            await ViewModel.CancelAsync();
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            args.Cancel = loading || selectedPicture is null || IsAgentActive;
+            if (!args.Cancel) approvedPicture = selectedPicture;
+        };
+
+        var detachLayout = ConfigureOnlineDialogLayout(dialog, scroll);
+        try { await ShowManualAgentReviewDialogAsync(dialog); }
+        finally { detachLayout(); }
+        if (approvedPicture is null) return;
+        if (IsAgentActive || !originalSelection.SequenceEqual(ViewModel.Selection.Select(file => file.Path), StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException(L10n.T("音乐选区已改变，请重新选择封面。"));
+        await ViewModel.AddAudioPicturesAsync([approvedPicture]);
+        CoverSection.StartBringIntoView();
+    });
+
+    private async void OnOpenFullCover(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
+    {
+        if (IsAgentActive) return;
+        var picture = CoverList.SelectedItem as Picture ?? ViewModel.Pictures.FirstOrDefault();
+        if (picture is null)
+            throw new InvalidOperationException(L10n.T("没有可导出的封面。"));
+        string extension = picture.MimeType.ToLowerInvariant() switch
+        {
+            "image/jpeg" => ".jpg", "image/png" => ".png", "image/gif" => ".gif",
+            "image/bmp" => ".bmp", "image/webp" => ".webp",
+            _ => throw new InvalidOperationException(L10n.T("当前封面格式无法在外部查看器打开。"))
+        };
+        await ViewModel.RunAsync("正在打开原始封面…", async () =>
+        {
+            var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"Riffden-cover-{Guid.NewGuid():N}{extension}");
+            await ViewModel.Core.ExecuteAsync("cover_export", new { picture, path });
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            if (!await Launcher.LaunchFileAsync(file))
+            {
+                System.IO.File.Delete(path);
+                throw new InvalidOperationException(L10n.T("Windows 未能打开图片查看器。"));
+            }
+        });
+    });
+
+    private async void OnOpenTrackReference(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
+    {
+        if (IsAgentActive) return;
+        if (!ViewModel.SingleSelection) throw new InvalidOperationException(L10n.T("请选择一首音乐。"));
+        string path = ViewModel.Selection[0].Path;
+        JsonElement reference = default;
+        if (!await ViewModel.RunAsync("正在读取在线曲目关联…", async () =>
+        {
+            var result = await ViewModel.Core.ExecuteAsync("track_reference", new { path });
+            reference = result.GetProperty("reference");
+        })) return;
+
+        var provider = new ComboBox { Header = L10n.T("在线来源"), SelectedValuePath = "Tag", HorizontalAlignment = HorizontalAlignment.Stretch };
+        (string Key, string Label)[] sources =
+        [
+            ("netease", "网易云"), ("qq", "QQ 音乐"), ("musicbrainz", "MusicBrainz"), ("itunes", "iTunes"),
+            ("kugou", "酷狗"), ("kuwo", "酷我"), ("lastfm", "Last.fm"), ("vgmdb", "VGMdb")
+        ];
+        foreach (var source in sources)
+            provider.Items.Add(new ComboBoxItem { Content = L10n.T(source.Label), Tag = source.Key });
+        var id = new TextBox { Header = L10n.T("曲目 ID") };
+        bool hasReference = reference.ValueKind == JsonValueKind.Object;
+        if (hasReference)
+        {
+            provider.SelectedValue = reference.GetProperty("provider").GetString();
+            id.Text = reference.GetProperty("id").GetString() ?? "";
+        }
+        var resolve = new Button { Content = L10n.T("解析已保存的关联"), IsEnabled = hasReference };
+        var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var content = new StackPanel { Spacing = 10, MinWidth = 360 };
+        content.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 });
+        foreach (var control in new UIElement[] { provider, id, resolve, message }) content.Children.Add(control);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = L10n.T("在线曲目关联"), Content = content,
+            PrimaryButtonText = L10n.T("保存关联"), SecondaryButtonText = L10n.T("清除关联"),
+            CloseButtonText = L10n.T("关闭"), IsSecondaryButtonEnabled = hasReference
+        };
+        bool save = false, clear = false;
+        void UpdateSave() => dialog.IsPrimaryButtonEnabled =
+            !ViewModel.IsBusy && provider.SelectedValue is string && !string.IsNullOrWhiteSpace(id.Text);
+        provider.SelectionChanged += (_, _) => UpdateSave();
+        id.TextChanged += (_, _) => UpdateSave();
+        UpdateSave();
+        resolve.Click += async (_, _) =>
+        {
+            if (ViewModel.IsBusy || IsAgentActive) return;
+            resolve.IsEnabled = dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = false;
+            try
+            {
+                bool resolved = await ViewModel.RunAsync("正在解析在线曲目关联…", async () =>
+                {
+                    var result = await ViewModel.Core.ExecuteAsync("resolve_track_reference", new { path });
+                    var track = result.GetProperty("track").Deserialize<SearchResult>(CoreClient.JsonOptions);
+                    if (track is not null) message.Text = $"{track.Title}\n{track.Subtitle}";
+                });
+                if (!resolved) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
+            }
+            finally { resolve.IsEnabled = dialog.IsSecondaryButtonEnabled = hasReference; UpdateSave(); }
+        };
+        dialog.Closing += async (_, args) =>
+        {
+            if (!ViewModel.IsBusy) return;
+            args.Cancel = true;
+            await ViewModel.CancelAsync();
+        };
+        dialog.PrimaryButtonClick += (_, _) => save = !IsAgentActive && provider.SelectedValue is string;
+        dialog.SecondaryButtonClick += (_, _) => clear = !IsAgentActive && hasReference;
+        await ShowManualAgentReviewDialogAsync(dialog);
+        if (!save && !clear) return;
+        if (IsAgentActive || !ViewModel.SingleSelection
+            || !path.Equals(ViewModel.Selection[0].Path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(L10n.T("音乐选区已改变，请重新打开曲目关联。"));
+        ViewModel.AgentEnsureKnownState([path]);
+        var args = new { path, provider = clear ? null : provider.SelectedValue as string, id = clear ? null : id.Text };
+        await ViewModel.RunAsync("正在保存在线曲目关联…", async () =>
+        {
+            var result = await ViewModel.Core.ExecuteAsync("write_track_reference", args);
+            await ViewModel.SyncAgentFilesAsync("write_track_reference", result);
+        });
+    });
+}
+
+public sealed partial class MainViewModel
+{
+    internal string[] OnlineCoverProviders() => EnabledProviders();
+}

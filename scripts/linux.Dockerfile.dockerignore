@@ -1,0 +1,14 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/*/Cargo.toml
+!crates/*/src/**
+!crates/*/tests/**
+!crates/music-tag-core/licenses/opencc-fmmseg/**
+!native/taglib-bridge/**
+!skills/riffden/**
+!scripts/test-linux.py
+!scripts/test-portable.py
+!scripts/linux-usage.md
+!.build/downloads/taglib-2.3.2.tar.gz
+!.build/downloads/zlib-1.3.2.tar.gz

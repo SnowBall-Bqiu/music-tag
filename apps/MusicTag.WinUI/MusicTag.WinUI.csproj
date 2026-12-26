@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>MusicTag.WinUI</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/Riffden.ico</ApplicationIcon>
+    <Product>Riffden</Product>
+    <Title>Riffden</Title>
+    <AssemblyTitle>Riffden</AssemblyTitle>
+    <Description>Music tag editor</Description>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableMsixTooling>false</EnableMsixTooling>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="L10n.en.json" WithCulture="false" LogicalName="MusicTag.WinUI.L10n.en.json" />
+    <!-- WinUI and the SDK implicitly include image content. Register these
+         exactly once so MakePri never sees slash-variant resource duplicates. -->
+    <None Remove="Assets\Riffden.png;Assets\Riffden.ico" />
+    <Content Remove="Assets\Riffden.png;Assets\Riffden.ico" />
+    <Content Include="Assets\Riffden.png;Assets\Riffden.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+  </ItemGroup>
+  <!-- WinUI's unpackaged build copies compiled XAML/PRI to TargetDir, but
+       these generated files are not included in the SDK publish items. -->
+  <Target Name="IncludeWinUiResourcesInPublish"
+          AfterTargets="ComputeFilesToPublish" BeforeTargets="_HandleFileConflictsForPublish"
+          DependsOnTargets="CustomOutputGroupForPackaging"
+          Condition="'$(UseWinUI)' == 'true' and '$(WindowsPackageType)' == 'None'">
+    <Error Condition="!Exists('$(TargetDir)App.xbf') or !Exists('$(TargetDir)MainWindow.xbf') or !Exists('$(TargetDir)MatchReviewWindow.xbf') or !Exists('$(TargetDir)$(AssemblyName).pri')"
+           Text="Compiled WinUI resources are missing from the build output. Rebuild before publishing." />
+    <ItemGroup>
+      <_MusicTagPublishResource Include="@(CustomOutputGroupForPackagingOutput)" Condition="'%(Extension)' == '.xbf'">
+        <RelativePath>%(TargetPath)</RelativePath>
+      </_MusicTagPublishResource>
+      <_MusicTagPublishResource Include="$(TargetDir)$(AssemblyName).pri">
+        <RelativePath>$(AssemblyName).pri</RelativePath>
+      </_MusicTagPublishResource>
+      <_MusicTagPublishResource Remove="@(ResolvedFileToPublish)" MatchOnMetadata="RelativePath" MatchOnMetadataOptions="PathLike" />
+      <ResolvedFileToPublish Include="@(_MusicTagPublishResource)">
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+</Project>

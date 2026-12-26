@@ -1,0 +1,348 @@
+use super::*;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+fn fixture(provider: &str) -> Value {
+    let source = match provider {
+        "musicbrainz" => include_str!("../tests/fixtures/musicbrainz.json"),
+        "itunes" => include_str!("../tests/fixtures/itunes.json"),
+        "netease" => include_str!("../tests/fixtures/netease.json"),
+        "qq" => include_str!("../tests/fixtures/qq.json"),
+        _ => unreachable!(),
+    };
+    serde_json::from_str(source).unwrap()
+}
+
+#[test]
+fn maps_four_distinct_platform_shapes_without_fabricating_lyrics() {
+    for provider in ["musicbrainz", "itunes", "netease", "qq"] {
+        let results = parse_search(provider, &fixture(provider), DEFAULT_SEARCH_LIMIT).unwrap();
+        assert_eq!(results.len(), 1, "{provider}");
+        let song = &results[0];
+        assert!(!song.id.is_empty());
+        assert!(!song.title.is_empty());
+        assert_eq!(
+            song.track.as_deref(),
+            Some(if provider == "musicbrainz" { "03" } else { "3" })
+        );
+        assert!(song.lyrics.is_none());
+        assert!(
+            song.cover_url
+                .as_ref()
+                .is_some_and(|url| url.starts_with("https://"))
+        );
+    }
+    let song = &parse_search("netease", &fixture("netease"), DEFAULT_SEARCH_LIMIT).unwrap()[0];
+    assert_eq!(song.artists, ["示例歌手", "合作歌手"]);
+    assert_eq!(song.year.as_deref(), Some("2009"));
+}
+
+#[test]
+fn distinguishes_empty_results_from_changed_and_denied_responses() {
+    assert!(
+        parse_search(
+            "netease",
+            &json!({"code": 200, "result": {"songCount": 0}}),
+            DEFAULT_SEARCH_LIMIT
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        parse_search(
+            "itunes",
+            &json!({"resultCount": 0, "results": []}),
+            DEFAULT_SEARCH_LIMIT
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        parse_search(
+            "qq",
+            &json!({"code": 0, "req_0": {"code": 1001}}),
+            DEFAULT_SEARCH_LIMIT
+        )
+        .unwrap_err()
+        .contains("1001")
+    );
+    assert!(
+        parse_search("netease", &json!({"code": 301}), DEFAULT_SEARCH_LIMIT)
+            .unwrap_err()
+            .contains("凭据")
+    );
+    assert!(
+        parse_search(
+            "musicbrainz",
+            &json!({"error": "bad query"}),
+            DEFAULT_SEARCH_LIMIT
+        )
+        .is_err()
+    );
+    assert!(
+        parse_search(
+            "musicbrainz",
+            &json!({"recordings": [{"new_id_field": "1"}]}),
+            DEFAULT_SEARCH_LIMIT,
+        )
+        .is_err()
+    );
+    assert!(
+        parse_search(
+            "qq",
+            &json!({"code": 0, "req_0": {"code": 0, "data": {}}}),
+            DEFAULT_SEARCH_LIMIT
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn parser_honors_counts_above_and_below_previous_default() {
+    let fixture = fixture("itunes");
+    let item = fixture["results"][0].clone();
+    let results: Vec<_> = (1..=30)
+        .map(|id| {
+            let mut item = item.clone();
+            item["trackId"] = json!(id);
+            item
+        })
+        .collect();
+    let response = json!({"resultCount":results.len(),"results":results});
+    assert_eq!(parse_search("itunes", &response, 3).unwrap().len(), 3);
+    assert_eq!(parse_search("itunes", &response, 25).unwrap().len(), 25);
+}
+
+#[test]
+fn maps_modern_netease_details_and_missing_optional_fields() {
+    let song = parse_song(
+        "netease",
+        &json!({"id": 9, "name": "Minimal", "ar": [{"name": "Artist"}], "al": {"name": "Album"}}),
+    )
+    .unwrap();
+    assert_eq!(song.artists, ["Artist"]);
+    assert_eq!(song.album, "Album");
+    assert!(song.year.is_none());
+    assert!(song.cover_url.is_none());
+    assert!(parse_song("netease", &json!({"id": 9})).is_none());
+}
+
+#[test]
+fn maps_verified_disc_genre_and_comment_fields_without_guessing() {
+    let song = parse_song(
+        "itunes",
+        &json!({
+            "kind":"song", "trackId":1, "trackName":"Track", "discNumber":2,
+            "primaryGenreName":"Alternative", "longDescription":"not a track comment"
+        }),
+    )
+    .unwrap();
+    assert_eq!(song.disc.as_deref(), Some("2"));
+    assert_eq!(song.genre.as_deref(), Some("Alternative"));
+    assert!(song.comment.is_none());
+
+    for (cd, expected) in [
+        (json!("2/3"), Some("2")),
+        (json!(1), Some("1")),
+        (json!("0"), None),
+        (json!("4/2"), None),
+        (json!("CD A"), None),
+    ] {
+        let song = parse_song("netease", &json!({"id":1,"name":"Track","cd":cd})).unwrap();
+        assert_eq!(song.disc.as_deref(), expected);
+        assert!(song.genre.is_none());
+        assert!(song.comment.is_none());
+    }
+    let song = parse_song(
+        "qq",
+        &json!({
+            "mid":"SongMid", "title":"Track", "index_cd":2,
+            "genre":36, "subtitle":"Live version"
+        }),
+    )
+    .unwrap();
+    assert_eq!(song.disc.as_deref(), Some("2"));
+    assert_eq!(song.genre.as_deref(), Some("Rock"));
+    assert_eq!(song.comment.as_deref(), Some("Live version"));
+    assert!(qq_genre(&json!(9999)).is_none());
+    assert!(qq_genre(&json!("unknown")).is_none());
+    assert!(qq_genre(&json!(-1)).is_none());
+    let song = parse_song(
+        "musicbrainz",
+        &json!({
+            "id":"11111111-2222-4333-8444-555555555555", "title":"Track",
+            "genres":[{"name":"rock","count":2}],
+            "disambiguation":"do not write this as a comment",
+            "releases":[{"title":"Album","media":[{"position":3}]}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(song.disc.as_deref(), Some("3"));
+    assert_eq!(song.genre.as_deref(), Some("rock"));
+    assert!(song.comment.is_none());
+
+    let mut old_json = serde_json::to_value(song).unwrap();
+    for field in ["disc", "genre", "comment"] {
+        old_json.as_object_mut().unwrap().remove(field);
+    }
+    let old: SearchResult = serde_json::from_value(old_json).unwrap();
+    assert!(old.disc.is_none() && old.genre.is_none() && old.comment.is_none());
+}
+
+#[test]
+fn dates_and_lyrics_preserve_unicode_and_decode_only_once() {
+    assert_eq!(year_from_millis(1), Some("1970".into()));
+    assert_eq!(year_from_millis(1_704_067_200_000), Some("2024".into()));
+    assert_eq!(year_from_millis(951_782_400_000), Some("2000".into()));
+    assert_eq!(year_from_millis(0), None);
+    assert_eq!(
+        decode_lyric_entities("[00:01]中文&#10;A &amp; B &#x27; &unknown; &amp;lt;"),
+        "[00:01]中文\nA & B ' &unknown; &lt;"
+    );
+}
+
+#[test]
+fn rejects_local_or_deceptive_artwork_urls_and_non_images() {
+    for bad in [
+        "http://y.qq.com/a.jpg",
+        "https://localhost/a.jpg",
+        "https://127.0.0.1/a.jpg",
+        "https://y.qq.com.evil.test/a.jpg",
+        "https://evilmzstatic.com/a.jpg",
+        "https://user@y.qq.com/a.jpg",
+        "https://y.qq.com:444/a.jpg",
+        "file:///C:/private.jpg",
+    ] {
+        assert!(!allowed_cover_url(&Url::parse(bad).unwrap()), "{bad}");
+    }
+    for good in [
+        "https://is1-ssl.mzstatic.com/a.jpg",
+        "https://p1.music.126.net/a.jpg",
+        "https://y.qq.com/a.jpg",
+        "https://coverartarchive.org/a",
+        "https://ia800000.us.archive.org/a.jpg",
+    ] {
+        assert!(allowed_cover_url(&Url::parse(good).unwrap()), "{good}");
+    }
+    assert!(is_supported_image(b"\x89PNG\r\n\x1a\nfixture"));
+    assert!(!is_supported_image(b"<html>blocked</html>"));
+}
+
+async fn mock_response(status: &str, headers: &str, body: &str) -> Response {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let wire = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{headers}\r\n{body}");
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 2048];
+        let _ = stream.read(&mut request).await;
+        stream.write_all(wire.as_bytes()).await.unwrap();
+    });
+    Client::new()
+        .get(format!("http://{address}/fixture"))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn local_mock_checks_json_http_errors_and_both_body_limits() {
+    let body = r#"{"results":[],"resultCount":0}"#;
+    let response = mock_response(
+        "200 OK",
+        &format!(
+            "Content-Length: {}\r\nContent-Type: application/json\r\n",
+            body.len()
+        ),
+        body,
+    )
+    .await;
+    assert_eq!(read_json(response).await.unwrap()["resultCount"], 0);
+
+    let response = mock_response("403 Forbidden", "Content-Length: 0\r\n", "").await;
+    assert!(read_json(response).await.unwrap_err().contains("凭据"));
+    let response = mock_response("429 Too Many Requests", "Content-Length: 0\r\n", "").await;
+    assert!(read_json(response).await.unwrap_err().contains("频繁"));
+
+    let response = mock_response("200 OK", "Content-Length: 6\r\n", "123456").await;
+    assert!(
+        read_limited(response, 5)
+            .await
+            .unwrap_err()
+            .contains("超过")
+    );
+    let response = mock_response(
+        "200 OK",
+        "Transfer-Encoding: chunked\r\n",
+        "6\r\n123456\r\n0\r\n\r\n",
+    )
+    .await;
+    assert!(
+        read_limited(response, 5)
+            .await
+            .unwrap_err()
+            .contains("超过")
+    );
+
+    let response = mock_response("200 OK", "Content-Length: 7\r\n", "<html/>").await;
+    assert!(read_json(response).await.unwrap_err().contains("JSON"));
+}
+
+#[tokio::test]
+async fn invalid_user_input_fails_without_network_requests() {
+    assert_eq!(search(" ", &[]).await.errors[0].provider, "request");
+    assert_eq!(
+        search("query", &["unknown".into()]).await.errors[0].provider,
+        "unknown"
+    );
+    assert!(fetch_details("netease", "../private").await.is_err());
+    assert!(fetch_details("qq", "a/b").await.is_err());
+    assert!(fetch_details("musicbrainz", "invalid-id").await.is_err());
+    assert!(download_cover("https://localhost/private").await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "Live anonymous provider smoke; requires Internet and contacts four services"]
+async fn live_search_details_and_artwork() {
+    for provider in ["musicbrainz", "itunes", "netease", "qq"] {
+        let response = search("Bohemian Rhapsody", &[provider.into()]).await;
+        assert!(
+            response.errors.is_empty(),
+            "{provider}: {:?}",
+            response.errors
+        );
+        let first = response
+            .results
+            .first()
+            .unwrap_or_else(|| panic!("{provider}: no real results"));
+        let details = fetch_details(provider, &first.id)
+            .await
+            .unwrap_or_else(|error| panic!("{provider} details: {error}"));
+        assert_eq!(details.id, first.id);
+        assert!(!details.title.is_empty());
+        if provider == "netease" || provider == "qq" {
+            assert!(
+                details
+                    .lyrics
+                    .as_ref()
+                    .is_some_and(|lyrics| !lyrics.is_empty())
+            );
+        }
+        if provider != "musicbrainz" {
+            let cover = details.cover_url.as_deref().expect("cover URL");
+            let bytes = download_cover(cover)
+                .await
+                .unwrap_or_else(|error| panic!("{provider} cover: {error}"));
+            assert!(is_supported_image(&bytes));
+        }
+        eprintln!(
+            "{provider}: {} results; details {}, lyrics {}, cover {}",
+            response.results.len(),
+            details.id,
+            details.lyrics.is_some(),
+            details.cover_url.is_some()
+        );
+    }
+}

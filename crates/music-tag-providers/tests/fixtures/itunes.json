@@ -1,0 +1,11 @@
+{
+  "resultCount": 2,
+  "results": [
+    {"wrapperType": "track", "kind": "song", "trackId": 123456789,
+     "trackName": "Fixture Song", "artistName": "Example Artist", "collectionName": "Fixture Album",
+     "releaseDate": "1999-10-31T12:00:00Z", "trackNumber": 3,
+     "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/fixture/100x100bb.jpg",
+     "trackViewUrl": "https://music.apple.com/us/album/fixture/123456789"},
+    {"wrapperType": "collection", "collectionId": 987654321, "collectionName": "Not a song"}
+  ]
+}

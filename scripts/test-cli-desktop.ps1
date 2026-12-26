@@ -1,0 +1,441 @@
+# Optional Windows desktop test. Run after publishing the Windows x64 portable build.
+[CmdletBinding()]
+param([string]$PackageDirectory = (Join-Path $PSScriptRoot '..\dist\MusicTag'), [switch]$Explorer)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($env:OS -ne 'Windows_NT') { throw 'This check requires a Windows desktop session.' }
+$package = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
+$build = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\.build'))
+$null = [IO.Directory]::CreateDirectory($build)
+if ((Get-Item -LiteralPath $build).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw 'Expected .build to be a local project directory.'
+}
+$runName = 'cli-desktop-' + [Guid]::NewGuid().ToString('N')
+$run = Join-Path $build $runName
+$cli = Join-Path $run 'music-tag-cli.exe'
+$track = Join-Path $run ("test " + [char]0x97f3 + [char]0x4e50 + '.wav')
+$forwardedName = 'test ' + [char]0x53cc + [char]0x58f0 + '.tak'
+$forwardedDir = Join-Path $run 'forwarded'
+$tak = Join-Path $forwardedDir $forwardedName
+$desktop = $null
+$forwarder = $null
+
+function Copy-RiffdenRuntime {
+    # Copy only executable dependencies and named resources, never portable user data.
+    $files = Get-ChildItem -LiteralPath $package -File | Where-Object {
+        $_.Extension -in '.dll', '.winmd', '.pri', '.xbf' -or
+        $_.Name -in 'MusicTag.WinUI.exe', 'music-tag-cli.exe', 'MusicTag.WinUI.deps.json',
+            'MusicTag.WinUI.runtimeconfig.json', 'WindowsAppRuntime.png' -or
+        $_.Name -like 'workloads*.json'
+    }
+    foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination $run }
+    foreach ($asset in 'Assets\Riffden.png', 'Assets\Riffden.ico', 'Microsoft.UI.Xaml\Assets\map.html',
+            'Microsoft.UI.Xaml\Assets\NoiseAsset_256x256_PNG.png', 'NpuDetect\NPUDetect.dll') {
+        $from = Join-Path $package $asset
+        if (Test-Path -LiteralPath $from -PathType Leaf) {
+            $target = Join-Path $run $asset
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            Copy-Item -LiteralPath $from -Destination $target
+        }
+    }
+    foreach ($locale in Get-ChildItem -LiteralPath $package -Directory) {
+        if ($locale.Name -notmatch '^[a-z]{2,3}(-[a-z]{2,4}){1,2}$') { continue }
+        $target = Join-Path $run $locale.Name
+        $null = [IO.Directory]::CreateDirectory($target)
+        Get-ChildItem -LiteralPath $locale.FullName -File -Filter '*.dll.mui' |
+            Copy-Item -Destination $target
+    }
+}
+
+function New-RiffdenTestWave {
+    param([string]$Path = $track, [int]$Seconds = 1)
+    # Mono, signed 16-bit PCM at 16 kHz.
+    $length = 32000 * $Seconds
+    $writer = [IO.BinaryWriter]::new([IO.File]::Create($Path))
+    try {
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('RIFF'))
+        $writer.Write([int]($length + 36))
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
+        $writer.Write([int]16)
+        $writer.Write([int16]1)
+        $writer.Write([int16]1)
+        $writer.Write([int]16000)
+        $writer.Write([int]32000)
+        $writer.Write([int16]2)
+        $writer.Write([int16]16)
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('data'))
+        $writer.Write([int]$length)
+        $writer.Write([byte[]]::new($length))
+    } finally { $writer.Dispose() }
+}
+
+function Invoke-RiffdenCheck {
+    param(
+        [string[]]$Arguments,
+        [int]$ExpectedExit = 0,
+        [switch]$AllowBusy,
+        [ValidateSet('desktop', 'headless')][string]$ExpectedMode = 'desktop'
+    )
+    $start = [Diagnostics.ProcessStartInfo]::new($cli)
+    $start.WorkingDirectory = $run
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    # Windows PowerShell also supports Arguments. All test arguments are fixed
+    # words or regular file paths, and no shell handles the resulting command.
+    $start.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $client = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $client.StandardOutput.ReadToEndAsync()
+        if (-not $client.WaitForExit(30000)) {
+            $client.Kill()
+            throw "CLI timeout for $Arguments"
+        }
+        $body = $stdout.GetAwaiter().GetResult()
+        $response = ConvertFrom-Json -InputObject $body
+        if ($AllowBusy -and $client.ExitCode -eq 4 -and $response.error.code -eq 'busy') { return $null }
+        if ($client.ExitCode -ne $ExpectedExit) { throw "CLI failed for $Arguments ($($client.ExitCode)): $body" }
+        if ($Arguments[0] -ne 'desktop' -and $response.mode -ne $ExpectedMode) { throw "Unexpected execution mode for $Arguments" }
+        if ($ExpectedExit -ne 0) { return $response.error }
+        return $response.data
+    } finally { $client.Dispose() }
+}
+
+function Test-RiffdenRename {
+    $task = (Invoke-RiffdenCheck @('task', 'begin')).task_id
+    $active = @('--task', $task)
+    $sidecar = [IO.Path]::ChangeExtension($tak, 'lrc')
+    [IO.File]::WriteAllText($sidecar, '[00:00.00]Hello')
+    $preview = Invoke-RiffdenCheck ($active + @('rename', 'preview', $tak, '--pattern', 'Renamed', '--sidecars'))
+    $request = Join-Path $run 'rename.json'
+    [IO.File]::WriteAllText($request, (@{items = @($preview)} | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    $result = Invoke-RiffdenCheck ($active + @('rename', 'apply', '--input', $request, '--sidecars'))
+    $renamed = Join-Path $forwardedDir 'Renamed.tak'
+    $list = Invoke-RiffdenCheck ($active + @('list', 'get'))
+    if ($list.files.path -notcontains $renamed -or $list.files.path -contains $tak -or
+        !(Test-Path -LiteralPath (Join-Path $forwardedDir 'Renamed.lrc'))) { throw 'Desktop rename did not follow the audio and lyrics.' }
+    if ($Explorer) {
+        $null = Invoke-RiffdenCheck ($active + @('window', 'locate', $renamed))
+        $shell = New-Object -ComObject Shell.Application
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $located = $false
+        do {
+            Start-Sleep -Milliseconds 200
+            foreach ($folder in $shell.Windows()) {
+                try {
+                    if ($folder.Document.Folder.Self.Path -ne $forwardedDir) { continue }
+                    if ($folder.Document.SelectedItems().Item(0).Path -ne $renamed) { continue }
+                    $located = $true
+                    $folder.Quit()
+                    break
+                } catch { continue }
+            }
+        } until ($located -or $timer.Elapsed.TotalSeconds -gt 10)
+        if (!$located) { throw 'Explorer did not select the renamed file.' }
+        Write-Host 'PASS Explorer selected the exact file in the isolated test folder'
+    }
+    $null = Invoke-RiffdenCheck ($active + @('batch', 'undo', $result.operation_id))
+    $list = Invoke-RiffdenCheck ($active + @('list', 'get'))
+    if ($list.files.path -notcontains $tak -or $list.files.path -contains $renamed -or
+        !(Test-Path -LiteralPath $sidecar) -or (Get-FileHash -LiteralPath $tak).Hash -ne $originalTak) {
+        throw 'Desktop undo did not restore list, audio or lyrics.'
+    }
+    $null = Invoke-RiffdenCheck @('task', 'end', $task)
+    Write-Host 'PASS desktop rename and batch undo update the live list and sidecars'
+}
+
+function Test-RiffdenCancelButton {
+    # Address only the isolated window. No global keystrokes or mouse movement.
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $task = (Invoke-RiffdenCheck @('task', 'begin')).task_id
+    $null = Invoke-RiffdenCheck @('--task', $task, 'list', 'select', $track)
+    $desktop.Refresh()
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
+    if ($window.Current.ProcessId -ne $desktop.Id) { throw 'Unexpected desktop test window.' }
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $property = [System.Windows.Automation.AutomationElement]::AutomationIdProperty
+    $activity = $window.FindFirst($scope, [System.Windows.Automation.PropertyCondition]::new($property, 'AgentActivity'))
+    $button = $window.FindFirst($scope, [System.Windows.Automation.PropertyCondition]::new($property, 'CancelAgent'))
+    if (!$activity -or $activity.Current.Name -notlike 'AI*' -or $activity.Current.IsOffscreen) {
+        throw 'The AI activity indicator was not visible in the active desktop session.'
+    }
+    if (!$button -or !$button.Current.IsEnabled -or $button.Current.IsOffscreen) { throw 'Missing AI stop button.' }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 100
+        $status = Invoke-RiffdenCheck @('task', 'status', $task)
+    } until ($status.state -eq 'stopped' -or $timer.Elapsed.TotalSeconds -ge 5)
+    if ($status.state -ne 'stopped') { throw 'Desktop stop did not terminate the entire task.' }
+    $late = Invoke-RiffdenCheck @('--task', $task, 'tags', 'set', $track, '--set', 'TITLE=Late') -ExpectedExit 130
+    if ($late.code -ne 'task_stopped' -or (Get-FileHash -LiteralPath $track).Hash -ne $original) {
+        throw 'A write reached the file after pressing the desktop stop button.'
+    }
+    Write-Host 'PASS visible AI activity, desktop button cancellation and rejected late write'
+}
+
+function Wait-RiffdenFiles {
+    param([string[]]$Paths)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $snapshot = Invoke-RiffdenCheck @('list', 'get') -AllowBusy
+        if ($null -ne $snapshot) {
+            $shown = @($snapshot.files | ForEach-Object { $_.path })
+            $missing = @($Paths | Where-Object { $shown -notcontains $_ })
+            if ($missing.Count -eq 0) { return $snapshot }
+        }
+        Start-Sleep -Milliseconds 150
+    } while ($timer.Elapsed.TotalSeconds -lt 15)
+    throw "Desktop did not import the expected launch paths: $Paths"
+}
+
+function Test-RiffdenListAndHistory {
+    $first = Join-Path $run 'list test first.wav'
+    $second = Join-Path $run 'list test second.wav'
+    New-RiffdenTestWave -Path $first
+    New-RiffdenTestWave -Path $second -Seconds 3
+
+    $task = (Invoke-RiffdenCheck @('task', 'begin')).task_id
+    $active = @('--task', $task)
+    $null = Invoke-RiffdenCheck ($active + @('list', 'import', $first, $second))
+    $null = Invoke-RiffdenCheck ($active + @('tags', 'set', $first,
+        '--set', 'TITLE=Archive First', '--set', 'ARTIST=Field Match', '--set', 'ALBUM=Archive Album',
+        '--set', 'DATE=2012', '--set', 'TRACKNUMBER=2', '--set', 'DISCNUMBER=1',
+        '--set', 'COMPOSER=Fixture Composer', '--set', 'LYRICIST=Fixture Lyricist',
+        '--set', 'COMMENT=Fixture Comment', '--set', 'LYRICS=[00:00.10]Fixture Lyrics'))
+    $null = Invoke-RiffdenCheck ($active + @('tags', 'set', $second,
+        '--set', 'TITLE=Field Match in Title', '--set', 'ARTIST=Other Artist'))
+
+    $columns = @('name', 'tag_formats', 'composer', 'lyricist', 'comment', 'has_picture',
+        'lyrics', 'bits_per_sample', 'channels', 'modified')
+    $columnConfig = Join-Path $run 'list-columns.json'
+    $config = @{ columns = $columns; widths = @{ composer = 180 } } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($columnConfig, $config, [Text.UTF8Encoding]::new($false))
+    $null = Invoke-RiffdenCheck ($active + @('list', 'columns', '--input', $columnConfig))
+    $columnState = Invoke-RiffdenCheck ($active + @('list', 'columns'))
+    if (@($columns | Where-Object { $_ -notin $columnState.available }).Count -ne 0 -or
+        ($columnState.columns -join ',') -ne ($columns -join ',') -or $columnState.widths.composer -ne 180) {
+        throw 'The desktop did not expose and apply the restored file columns.'
+    }
+
+    $null = Invoke-RiffdenCheck ($active + @('list', 'clear'))
+    $artistFilter = Invoke-RiffdenCheck ($active + @('list', 'filter', 'Field Match', '--file-field', 'artist'))
+    if ($artistFilter.filter_field -ne 'artist' -or @($artistFilter.files).Count -ne 1 -or
+        $artistFilter.files[0].path -ne $first) { throw 'The artist filter matched a title or omitted its artist match.' }
+    $titleFilter = Invoke-RiffdenCheck ($active + @('list', 'filter', 'Field Match', '--file-field', 'title'))
+    if ($titleFilter.filter_field -ne 'title' -or @($titleFilter.files).Count -ne 1 -or
+        $titleFilter.files[0].path -ne $second) { throw 'Changing the filter field did not change the matching track.' }
+    $null = Invoke-RiffdenCheck ($active + @('list', 'filter', '--file-field', 'any'))
+
+    $list = Invoke-RiffdenCheck ($active + @('list', 'select', $first))
+    $firstRow = $list.files | Where-Object { $_.path -eq $first }
+    $secondRow = $list.files | Where-Object { $_.path -eq $second }
+    $firstBytes = (Get-Item -LiteralPath $first).Length
+    $secondBytes = (Get-Item -LiteralPath $second).Length
+    if ($firstRow.composer -ne 'Fixture Composer' -or $firstRow.lyricist -ne 'Fixture Lyricist' -or
+        $firstRow.comment -ne 'Fixture Comment' -or $firstRow.lyrics_text -notlike '*Fixture Lyrics*' -or
+        $firstRow.bits_per_sample -ne 16 -or $firstRow.channels -ne 1 -or
+        $firstRow.tag_formats.Count -eq 0 -or $null -eq $firstRow.modified_unix_seconds) {
+        throw 'The desktop list did not load values for the restored file columns.'
+    }
+    if ($firstRow.duration_ms -ne 1000 -or $secondRow.duration_ms -ne 3000 -or
+        $firstRow.file_size_bytes -ne $firstBytes -or $secondRow.file_size_bytes -ne $secondBytes) {
+        throw 'The desktop list reported incorrect technical metadata for the generated tracks.'
+    }
+    $totalMilliseconds = ($list.files | Measure-Object -Property duration_ms -Sum).Sum
+    $totalBytes = ($list.files | ForEach-Object { (Get-Item -LiteralPath $_.path).Length } | Measure-Object -Sum).Sum
+    $totalDuration = [TimeSpan]::FromMilliseconds($totalMilliseconds).ToString('hh\:mm\:ss')
+    $totalSize = '{0:N1} MiB' -f ($totalBytes / 1MB)
+    $selectedSize = '{0:N1} MiB' -f ($firstBytes / 1MB)
+    if ($list.total -ne 4 -or @($list.files).Count -ne 4 -or
+        -not $list.list_summary.Contains("$totalDuration") -or -not $list.list_summary.Contains($totalSize) -or
+        -not $list.selection_summary.Contains('00:00:01') -or -not $list.selection_summary.Contains($selectedSize)) {
+        throw "Incorrect library or selection statistics: $($list.list_summary) / $($list.selection_summary)"
+    }
+
+    $null = Invoke-RiffdenCheck ($active + @('list', 'select', $first, $second))
+    $mixed = Invoke-RiffdenCheck ($active + @('editor', 'get'))
+    if ($mixed.paths.Count -ne 2 -or $mixed.fields.ARTIST.mode -ne 'keep' -or $mixed.fields.ARTIST.value -ne '') {
+        throw 'Selecting two tracks with different artists did not preserve their values.'
+    }
+    $firstHash = (Get-FileHash -LiteralPath $first).Hash
+    $secondHash = (Get-FileHash -LiteralPath $second).Hash
+    $choice = Invoke-RiffdenCheck ($active + @('editor', 'set', '--set', 'ARTIST=Field Match'))
+    if (-not $choice.dirty -or $choice.fields.ARTIST.value -ne 'Field Match' -or $choice.fields.TITLE.mode -ne 'keep' -or
+        (Get-FileHash -LiteralPath $first).Hash -ne $firstHash -or (Get-FileHash -LiteralPath $second).Hash -ne $secondHash) {
+        throw 'Staging a value from one track modified other fields or wrote to disk.'
+    }
+    $null = Invoke-RiffdenCheck ($active + @('editor', 'discard'))
+
+    $null = Invoke-RiffdenCheck ($active + @('tags', 'set', $first, '--set', 'TITLE=Current First'))
+    $entries = (Invoke-RiffdenCheck ($active + @('editor', 'history'))).history
+    $previous = $entries[0]
+    if ($previous.path -ne $first -or [string]::IsNullOrEmpty([string]$previous.created_at) -or
+        $previous.tags.TITLE[0] -ne 'Archive First' -or $previous.tags.ARTIST[0] -ne 'Field Match' -or
+        $previous.tags.ALBUM[0] -ne 'Archive Album' -or $previous.tags.DATE[0] -ne '2012' -or
+        $previous.tags.TRACKNUMBER[0] -ne '2' -or $previous.tags.DISCNUMBER[0] -ne '1') {
+        throw 'The latest desktop history entry did not contain the six prior tag values.'
+    }
+    $currentHash = (Get-FileHash -LiteralPath $first).Hash
+    $historyDraft = Invoke-RiffdenCheck ($active + @('editor', 'history', '--index', '0'))
+    if (-not $historyDraft.dirty -or $historyDraft.fields.TITLE.value -ne 'Archive First' -or
+        (Get-FileHash -LiteralPath $first).Hash -ne $currentHash) {
+        throw 'Applying desktop history did not stage the previous tags without saving.'
+    }
+    $null = Invoke-RiffdenCheck ($active + @('editor', 'discard'))
+
+    # Simulate external edits with the same CLI and a separate data directory.
+    $external = @('--mode', 'headless', '--data-dir', (Join-Path $run 'external-edits'))
+    $null = Invoke-RiffdenCheck ($external + @('tags', 'set', $first, '--set', 'TITLE=Changed First')) -ExpectedMode headless
+    $null = Invoke-RiffdenCheck ($external + @('tags', 'set', $second, '--set', 'TITLE=Changed Second')) -ExpectedMode headless
+    $refreshed = Invoke-RiffdenCheck ($active + @('list', 'refresh', '--selected-only'))
+    $firstRow = $refreshed.files | Where-Object { $_.path -eq $first }
+    $secondRow = $refreshed.files | Where-Object { $_.path -eq $second }
+    if (@($refreshed.selected).Count -ne 1 -or $refreshed.selected[0] -ne $first -or
+        $firstRow.title -ne 'Changed First' -or $secondRow.title -ne 'Field Match in Title') {
+        throw 'Refreshing the selection did not reread only the selected track.'
+    }
+    $refreshed = Invoke-RiffdenCheck ($active + @('list', 'refresh'))
+    $secondRow = $refreshed.files | Where-Object { $_.path -eq $second }
+    if ($secondRow.title -ne 'Changed Second') { throw 'A full refresh did not reread the previously unselected track.' }
+    if ((Invoke-RiffdenCheck @('task', 'end', $task)).state -ne 'closed') { throw 'The list and history task did not end.' }
+    Write-Host 'PASS desktop columns, field filters, library and selection statistics, mixed draft values, history and selected-only refresh'
+}
+
+$null = New-Item -ItemType Directory -Path $run
+try {
+    Copy-RiffdenRuntime
+    New-RiffdenTestWave
+    $null = New-Item -ItemType Directory -Path $forwardedDir
+    $fixture = Join-Path $PSScriptRoot '../crates/music-tag-taglib/tests/fixtures/synthetic.tak'
+    Copy-Item -LiteralPath $fixture -Destination $tak
+    $original = (Get-FileHash -LiteralPath $track).Hash
+    $originalTak = (Get-FileHash -LiteralPath $tak).Hash
+    $gui = Join-Path $run 'MusicTag.WinUI.exe'
+    $launchName = '"' + [IO.Path]::GetFileName($track) + '"'
+    $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($desktop.HasExited) { throw "Test desktop exited with code $($desktop.ExitCode)" }
+        $instances = (Invoke-RiffdenCheck @('desktop', 'instances')).instances
+        if ($instances.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 200
+    } while ($timer.Elapsed.TotalSeconds -lt 30)
+    if ($instances.Count -ne 1 -or $instances[0].pid -ne $desktop.Id) { throw 'Isolated desktop was not discovered.' }
+    $null = Wait-RiffdenFiles @($track)
+    $forwardName = '"' + $forwardedName + '"'
+    $forwarder = Start-Process -FilePath $gui -ArgumentList @($forwardName, $forwardName) -WorkingDirectory $forwardedDir -WindowStyle Hidden -PassThru
+    if (-not $forwarder.WaitForExit(12000) -or $forwarder.ExitCode -ne 0) {
+        throw 'Second launch did not forward its paths and exit.'
+    }
+    $opened = Wait-RiffdenFiles @($track, $tak)
+    if ($opened.total -ne 2 -or (Invoke-RiffdenCheck @('desktop', 'instances')).instances.Count -ne 1) {
+        throw 'Forwarding duplicated a file or opened an extra desktop.'
+    }
+    $takAudio = Invoke-RiffdenCheck @('tags', 'read', $tak)
+    if ($takAudio.format -ne 'TAK' -or $takAudio.sample_rate -ne 44100 -or $takAudio.channels -ne 2) {
+        throw 'Portable TAK recognition or technical metadata was incorrect.'
+    }
+    $null = Invoke-RiffdenCheck @('tags', 'set', $tak, '--set', 'TITLE=Portable TAK', '--set', 'ARTIST=Keep')
+    $takAudio = Invoke-RiffdenCheck @('tags', 'read', $tak)
+    if ($takAudio.tags.TITLE[0] -ne 'Portable TAK' -or $takAudio.tag_formats[0] -ne 'APEv2') {
+        throw 'Portable TAK write did not produce APEv2 tags.'
+    }
+    $null = Invoke-RiffdenCheck @('tags', 'clear', $tak, '--tag', 'TITLE')
+    $takAudio = Invoke-RiffdenCheck @('tags', 'read', $tak)
+    if ($null -ne $takAudio.tags.PSObject.Properties['TITLE'] -or $takAudio.tags.ARTIST[0] -ne 'Keep') {
+        throw 'Selective TAK clear did not preserve the other tag.'
+    }
+    $null = Invoke-RiffdenCheck @('tags', 'clear', $tak)
+    $takAudio = Invoke-RiffdenCheck @('tags', 'read', $tak)
+    if (@($takAudio.tags.PSObject.Properties).Count -ne 0 -or (Get-FileHash -LiteralPath $tak).Hash -ne $originalTak) {
+        throw 'Clearing the TAK tag failed to restore the original encoded stream.'
+    }
+
+    $id = (Invoke-RiffdenCheck @('task', 'begin')).task_id
+    $null = Invoke-RiffdenCheck @('--task', $id, 'list', 'import', $track)
+    $null = Invoke-RiffdenCheck @('--task', $id, 'list', 'select', $track)
+    $null = Invoke-RiffdenCheck @('--task', $id, 'editor', 'set', '--set', 'TITLE=Draft')
+    $null = Invoke-RiffdenCheck @('--task', $id, 'editor', 'set', '--set', 'ARTIST=Agent', '--draft', 'preserve')
+    if ((Get-FileHash -LiteralPath $track).Hash -ne $original) { throw 'Staging changed the audio.' }
+    $save = Invoke-RiffdenCheck @('--task', $id, 'editor', 'save')
+    if (-not $save.succeeded[0].tag_saved) { throw 'Save did not report a committed tag.' }
+    $disk = Invoke-RiffdenCheck @('--task', $id, 'tags', 'read', '--selected')
+    if ($disk.tags.ARTIST[0] -ne 'Agent' -or $null -ne $disk.tags.PSObject.Properties['TITLE']) {
+        throw 'The committed fields included a draft or lost the agent edit.'
+    }
+    $editor = Invoke-RiffdenCheck @('--task', $id, 'editor', 'get')
+    if (-not $editor.dirty -or $editor.fields.TITLE.value -ne 'Draft') { throw 'The earlier draft was lost.' }
+    $null = Invoke-RiffdenCheck @('--task', $id, 'editor', 'discard')
+    $null = Invoke-RiffdenCheck @('--task', $id, 'tags', 'undo', '--selected')
+    if ((Get-FileHash -LiteralPath $track).Hash -ne $original) { throw 'Undo did not restore the generated WAV.' }
+
+    $stop = Invoke-RiffdenCheck @('task', 'cancel', $id)
+    if ($stop.state -ne 'stopped') { throw 'Cancelling the task did not release it.' }
+    $late = Invoke-RiffdenCheck @('--task', $id, 'tags', 'set', '--selected', '--set', 'TITLE=Late') -ExpectedExit 130
+    if ($late.code -ne 'task_stopped' -or (Get-FileHash -LiteralPath $track).Hash -ne $original) {
+        throw 'A late write was accepted after cancellation.'
+    }
+    Test-RiffdenCancelButton
+    $next = (Invoke-RiffdenCheck @('task', 'begin')).task_id
+    $null = Invoke-RiffdenCheck @('--task', $next, 'list', 'refresh')
+    $primary = @{
+        provider = 'itunes'
+        id = 'offline-primary'
+        title = 'Test'
+        artists = @('Artist')
+        lyrics = "[00:00.00]First`n[00:00.30]Second`n[00:00.60]Third"
+    }
+    $other = $primary.Clone()
+    $other.id = 'offline-alternative'
+    $other.lyrics = $other.lyrics.Replace('First', 'A').Replace('Second', 'B').Replace('Third', 'C')
+    $candidate = @{
+        candidate = $primary
+        alternatives = @($other)
+        field_options = @{ LYRICS = @{ enabled = $true ; write_mode = 'tag' ; overwrite = $true } }
+        lyric_translation_mode = 'original'
+        skip_instrumental_lyrics = $false
+    }
+    $fixturePath = Join-Path $run 'candidate.json'
+    [IO.File]::WriteAllText($fixturePath, ($candidate | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    $review = Invoke-RiffdenCheck @('--task', $next, 'review', 'open', '--path', $track, '--input', $fixturePath)
+    $null = Invoke-RiffdenCheck @('--task', $next, 'review', 'source', '--candidate', $other.id)
+    $changes = Invoke-RiffdenCheck @('--task', $next, 'review', 'replace', '--lines', '0,2')
+    if ($changes.current_lyrics -notmatch '(?s)\]A.*\]Second.*\]C') { throw 'Unexpected non-contiguous lyric replacement.' }
+    $staged = Invoke-RiffdenCheck @('--task', $next, 'review', 'stage')
+    if (!$staged.staged -or (Get-FileHash -LiteralPath $track).Hash -ne $original) { throw 'Invalid review stage.' }
+    $null = Invoke-RiffdenCheck @('--task', $next, 'match', 'apply', '--preview', $review.preview)
+    $disk = Invoke-RiffdenCheck @('--task', $next, 'tags', 'read', $track)
+    if ($disk.tags.LYRICS[0] -ne $changes.current_lyrics) { throw 'Applied lyric text differs from the review.' }
+    $null = Invoke-RiffdenCheck @('--task', $next, 'tags', 'undo', $track)
+    if ((Get-FileHash -LiteralPath $track).Hash -ne $original) { throw 'Review undo failed.' }
+    if ((Invoke-RiffdenCheck @('task', 'end', $next)).state -ne 'closed') { throw 'The second task did not end.' }
+    Write-Host 'PASS desktop discovery, file launch and forwarding, TAK, draft isolation, readback, undo, task stop, control recovery and lyric review'
+    Test-RiffdenListAndHistory
+    Test-RiffdenRename
+} finally {
+    if ($null -ne $forwarder) {
+        if (-not $forwarder.HasExited) {
+            $forwarder.Kill()
+            $forwarder.WaitForExit()
+        }
+        $forwarder.Dispose()
+    }
+    if ($null -ne $desktop) {
+        if (-not $desktop.HasExited) {
+            $null = $desktop.CloseMainWindow()
+            if (-not $desktop.WaitForExit(5000)) {
+                $desktop.Kill()
+                $desktop.WaitForExit()
+            }
+        }
+        $desktop.Dispose()
+    }
+    $created = Get-Item -LiteralPath $run
+    if ($created.Parent.FullName -eq $build -and $created.Name -eq $runName -and
+        -not ($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $created.FullName -Recurse -Force
+    }
+}
