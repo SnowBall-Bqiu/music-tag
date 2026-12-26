@@ -559,7 +559,7 @@ impl Application {
                         &files::normalized(Path::new(path))?,
                     )?;
                 }
-                recycle::recycle(&paths, cancelled)
+                recycle::recycle(&paths, args, cancelled)
             }
             "check_update" => self
                 .runtime

@@ -43,13 +43,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM source AS tests
 COPY --from=bridge /deps/bridge-build/libmusic_tag_native.so /deps/libmusic_tag_native.so
 COPY --from=bridge /deps/taglib-2.3.2/tests/data /deps/fixtures
-ENV MUSIC_TAG_NATIVE_PATH=/deps/libmusic_tag_native.so MUSIC_TAG_TAGLIB_FIXTURES=/deps/fixtures RIFFDEN_CREDENTIAL_DIR=/tmp/test-credentials
+ENV MUSIC_TAG_NATIVE_PATH=/deps/libmusic_tag_native.so MUSIC_TAG_TAGLIB_FIXTURES=/deps/fixtures
 # Only synthetic audio and the upstream TagLib fixtures are allowed in this build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo fetch --locked --target x86_64-unknown-linux-gnu
 RUN --network=none --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,id=riffden-linux-amd64-tests,sharing=locked \
-    cargo test --offline --locked --jobs "$JOBS" --workspace --no-fail-fast -- \
+    RIFFDEN_CREDENTIAL_DIR=/tmp/test-credentials cargo test --offline --locked --jobs "$JOBS" --workspace --no-fail-fast -- \
         --include-ignored --skip four_flac_copies --skip live_search_details_and_artwork
 
 FROM rust:1.96-bookworm AS bundle
@@ -63,7 +63,7 @@ COPY crates/music-tag-core/licenses/opencc-fmmseg/ ./licenses/OpenCC/
 COPY skills/riffden/ ./skills/riffden/
 COPY scripts/linux-usage.md ./README.md
 COPY scripts/THIRD-PARTY-NOTICES.txt ./
-COPY scripts/test-linux.py scripts/test-portable.py scripts/test-protection.py scripts/test-formats.py /tests/
+COPY scripts/receipt_schema.py scripts/test-linux.py scripts/test-portable.py scripts/test-protection.py scripts/test-formats.py /tests/
 COPY docs/riffden-audit-repro.py /docs/
 COPY --from=tests /deps/fixtures/ /tests/fixtures/
 COPY crates/music-tag-taglib/tests/fixtures/synthetic.tak /tests/fixtures/synthetic.tak

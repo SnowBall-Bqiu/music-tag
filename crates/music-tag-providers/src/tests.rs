@@ -367,6 +367,22 @@ async fn local_mock_checks_json_http_errors_and_both_body_limits() {
     assert!(read_json(response).await.unwrap_err().contains("JSON"));
 }
 
+#[test]
+fn certificate_failures_have_distinct_sanitized_diagnostics() {
+    use rustls::{CertificateError, Error};
+    let issue = |reason| {
+        let nested = std::io::Error::other(Error::InvalidCertificate(reason));
+        certificate_issue(&nested).unwrap()
+    };
+    assert!(issue(CertificateError::UnknownIssuer).contains("签发机构"));
+    assert!(issue(CertificateError::NotValidForName).contains("主机名"));
+    assert!(issue(CertificateError::Expired).contains("有效期"));
+    assert_eq!(
+        certificate_issue(&std::io::Error::other("ordinary error")),
+        None
+    );
+}
+
 #[tokio::test]
 async fn invalid_user_input_fails_without_network_requests() {
     assert_eq!(search(" ", &[]).await.errors[0].provider, "request");

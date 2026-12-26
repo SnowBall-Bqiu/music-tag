@@ -16,11 +16,14 @@ impl<K: Eq + Hash, T: Clone> Flights<K, T> {
     pub const fn new() -> Self {
         Self(OnceLock::new())
     }
-    pub async fn run(
-        &self,
+    pub fn run<'a>(
+        &'a self,
         key: K,
-        work: impl Future<Output = Result<T, String>>,
-    ) -> Result<T, String> {
+        work: impl Future<Output = Result<T, String>> + 'a,
+    ) -> impl Future<Output = Result<T, String>> + 'a {
+        // Nested HTTP, metadata and artwork futures can otherwise be copied
+        // into every parent state machine, including the synchronous ABI.
+        let work = Box::pin(work);
         let cell = {
             let mut map = self
                 .0
@@ -36,7 +39,7 @@ impl<K: Eq + Hash, T: Clone> Flights<K, T> {
                 cell
             }
         };
-        cell.get_or_init(|| work).await.clone()
+        async move { cell.get_or_init(|| work).await.clone() }
     }
 }
 

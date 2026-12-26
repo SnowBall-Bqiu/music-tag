@@ -28,6 +28,9 @@ pub struct AudioFile {
     pub bits_per_sample: u32,
     #[serde(default)]
     pub tag_formats: Vec<String>,
+    /// Per-family text maps for mixed MPEG tags. Only present on full reads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tag_layers: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub tags: BTreeMap<String, Vec<String>>,
     pub pictures: Vec<Picture>,
 }

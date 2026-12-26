@@ -307,7 +307,7 @@ pub(super) const COMMANDS: &[Command] = &[
         arg("directory", Path, "Alternate sidecar directory."), DIMENSION, FORMAT, QUALITY,
         MAX_BYTES, arg("picture_index", Integer, "Zero-based artwork index."), DRAFT,
     ]),
-    command("files recycle", "recycle", Write, "Move explicitly listed audio files to the Windows Recycle Bin.", "files recycle song.flac", &[PATHS, DRAFT]),
+    command("files recycle", "recycle", Write, "Move explicitly listed audio files to the Windows Recycle Bin.", "files recycle song.flac", &[PATHS, DRAFT, arg("source_versions", Object, "Optional path to source_version map from tags read --versioned-preview. When provided it must cover every file.")]),
     command("files pending", "pending_moves", Read, "List pending moves, writes and undo records, including the observed version.", "files pending", &[]),
     command("files confirm","confirm_write",Write,"Reconcile an interrupted write or undo after inspecting files pending. Never writes audio.","files confirm song.flac --history-id 1 --source-version VERSION",&[
         PATH,arg("history_id",Integer,"Pending history ID."),arg("source_version",Text,"Current version from files pending."),
@@ -521,6 +521,10 @@ pub(super) fn conditional_requirements(operation: &str) -> Vec<JsonValue> {
             json!({"when":{"original_bytes":false},"required":["from_encoding"]}),
             json!({"when":{"absent":["original_bytes"]},"required":["from_encoding"]}),
         ],
+        "online_preview" => vec![
+            json!({"when":{"present":["path"]},"required":["source_version"]}),
+            json!({"when":{"present":["source_version"]},"required":["path"]}),
+        ],
         "write_track_reference" => vec![json!({"any_of":[
             {"required":["provider","id"]},{"equals":{"clear":true}}
         ]})],
@@ -721,7 +725,7 @@ pub(super) fn result(operation: &str) -> JsonValue {
             "cancelled",
         ],
         "read" => {
-            return json!({"data_type":"object","fields":["path","tags","pictures","format","duration_ms","capabilities","edit_revision"],"optional_fields":["source_version"]});
+            return json!({"data_type":"object","fields":["path","tags","pictures","format","duration_ms","capabilities","edit_revision"],"optional_fields":["source_version","tag_layers"]});
         }
         "undo" => &["path", "tags", "pictures", "format", "duration_ms"],
         "save_preview" => &["items", "cancelled", "preview_id"],
@@ -756,7 +760,12 @@ pub(super) fn result(operation: &str) -> JsonValue {
                 "summary_fields":["total","succeeded","written","unchanged","duplicate","partial","failed","uncertain","skipped","interrupted","not_started","unreported"]
             });
         }
-        "history" | "pending_moves" => return json!({"data_type":"array"}),
+        "history" => {
+            return json!({"data_type":"array","item_fields":["id","path","created_at","tags","tag_changes","can_undo","operation_state","backup_status","backup","has_backup"]});
+        }
+        "pending_moves" => {
+            return json!({"data_type":"array","one_of_item_fields":[["journal","kind","phase","files"],["journal","error"],["kind","phase","history_id","path","backup"]]});
+        }
         "batch_operations" => &["operations", "has_more", "next_offset", "offset", "limit"],
         "batch_check" => &[
             "operation_id",
@@ -820,13 +829,71 @@ pub(super) fn result(operation: &str) -> JsonValue {
         "lyrics_replace_lines" => &["text", "replaced_count", "warnings"],
         "text_encodings" => &["encodings", "presets"],
         "check_update" => &["available", "status", "current_version", "message"],
+        "settings_get" | "settings_save" => &[
+            "language",
+            "theme",
+            "backup_enabled",
+            "history_limit",
+            "providers",
+            "lastfm_key_configured",
+            "online_search_limit",
+            "online_provider_search_limits",
+            "source_field_priority",
+            "mp3_layers",
+            "id3v2_version",
+            "recursive",
+            "online_application_options",
+            "auto_match_options",
+        ],
         "desktop_instances" => &["instances"],
+        "window_status" | "window_show" | "window_hide" => &[
+            "visible",
+            "tray",
+            "review_open",
+            "language",
+            "status",
+            "error",
+            "is_busy",
+            "is_dirty",
+            "visible_files",
+            "filter",
+            "selected",
+            "total",
+        ],
+        "window_folder" => &["directory"],
+        "window_locate" => &["path"],
+        "window_details" => &["operations", "recovery"],
         "task_begin" | "task_status" | "task_end" | "task_cancel" => &["task_id", "state"],
-        "list_get" | "list_selected" | "list_select" | "list_all" | "list_clear"
-        | "list_invert" | "list_refresh" | "list_remove" | "list_filter" => &["files", "selected"],
-        "editor_get" | "editor_set" | "editor_discard" | "editor_cover" | "editor_lyrics" => {
-            &["paths", "dirty", "fields", "pictures", "pending_exports"]
+        "list_sort" | "list_columns" => &["available", "columns", "widths", "key", "descending"],
+        "list_selected" => &["files", "selected"],
+        "list_get" | "list_select" | "list_all" | "list_clear" | "list_invert" | "list_refresh"
+        | "list_remove" | "list_filter" => &[
+            "files",
+            "selected",
+            "total",
+            "filter",
+            "filter_field",
+            "selection_summary",
+            "list_summary",
+            "sort_key",
+            "sort_descending",
+        ],
+        "editor_history" => {
+            return json!({"data_type":"object","one_of_fields":[["history"],["paths","dirty","fields","pictures","pending_exports"]]});
         }
+        "editor_get" | "editor_set" | "editor_discard" | "editor_cover" | "editor_lyrics" => &[
+            "paths",
+            "dirty",
+            "fields",
+            "pictures",
+            "pending_exports",
+            "pictures_edited",
+            "picture_mode",
+            "fill_empty_cover",
+            "save_progress",
+            "edit_revisions",
+            "preserved_selections",
+        ],
         "review_open" => &[
             "preview",
             "track",
@@ -836,6 +903,8 @@ pub(super) fn result(operation: &str) -> JsonValue {
             "lines",
             "sources",
             "selected_indices",
+            "comparison_rows_created",
+            "dirty",
         ],
         "review_status" | "review_source" | "review_select" | "review_replace" | "review_edit"
         | "review_undo" => &[

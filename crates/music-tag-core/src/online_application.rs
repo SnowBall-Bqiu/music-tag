@@ -553,6 +553,22 @@ pub async fn preview(
     cancelled: &AtomicBool,
 ) -> Result<Value> {
     options.options.validate()?;
+    let target = match (options.path.as_deref(), options.source_version.as_deref()) {
+        (Some(path), Some(version)) if !version.trim().is_empty() => Some((path, version)),
+        (Some(_), _) => {
+            return Err(Error::new(
+                "stale_preview",
+                "复核缺少文件版本。请先用 tags read --versioned-preview 读取 source_version。",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(Error::new(
+                "argument",
+                "指定 source_version 时必须提供文件路径。",
+            ));
+        }
+        (None, None) => None,
+    };
     let concurrency = options.options.network_concurrency;
     let mut output = music_tag_providers::with_network_concurrency(
         concurrency,
@@ -567,11 +583,8 @@ pub async fn preview(
         ),
     )
     .await?;
-    if let Some(path) = &options.path {
-        let version = options
-            .source_version
-            .as_deref()
-            .ok_or_else(|| Error::new("stale_preview", "复核缺少文件版本"))?;
+    if let Some((path, version)) = target {
+        // Recheck the file after all network requests have finished.
         if crate::files::preview_version(Path::new(path))? != version {
             return Err(Error::new(
                 "stale_preview",

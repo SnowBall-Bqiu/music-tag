@@ -22,19 +22,37 @@ use std::sync::atomic::Ordering;
 
 /// The caller authorizes the selection via the desktop confirmation or an
 /// explicit recycle command. History backups and sidecars are preserved.
-pub fn recycle(paths: &[String], cancelled: &AtomicBool) -> Result<Value> {
+pub fn recycle(paths: &[String], args: &Value, cancelled: &AtomicBool) -> Result<Value> {
     if paths.is_empty() || paths.len() > 1000 {
         return Err(Error::new("recycle", "请明确选择 1–1000 个文件送入回收站"));
     }
     #[cfg(windows)]
     {
+        let mut versions = std::collections::BTreeMap::new();
+        let mut revisions = std::collections::BTreeMap::new();
+        for (key, map) in [
+            ("source_versions", &mut versions),
+            ("edit_revisions", &mut revisions),
+        ] {
+            if let Some(value) = args.get(key) {
+                *map = serde_json::from_value::<std::collections::BTreeMap<String, String>>(
+                    value.clone(),
+                )?;
+                if paths
+                    .iter()
+                    .any(|path| map.get(path).is_none_or(String::is_empty))
+                {
+                    return Err(Error::new("argument", "每个提交路径都需要对应的预览版本"));
+                }
+            }
+        }
         let progress = crate::progress::Progress::current();
         // IFileOperation is STA-only. The application's worker may be an MTA or
         // have no COM apartment, so use a fresh, joined thread for the full job.
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let _context = progress.as_ref().map(|progress| progress.enter());
-                windows::run(paths, cancelled)
+                windows::run(paths, &versions, &revisions, cancelled)
             }).join().unwrap_or_else(|_| {
                 Ok(json!({"succeeded":[],"failed":[],"uncertain":paths.iter().map(|path|
                     json!({"path":path,"message":"回收线程异常终止，无法确认文件状态；请先检查原路径和回收站。"})).collect::<Vec<_>>(),
@@ -44,7 +62,7 @@ pub fn recycle(paths: &[String], cancelled: &AtomicBool) -> Result<Value> {
     }
     #[cfg(not(windows))]
     {
-        let _ = cancelled;
+        let _ = (args, cancelled);
         Err(Error::new("platform", "仅支持通过 Windows 回收站移除文件"))
     }
 }
@@ -258,7 +276,7 @@ mod windows {
         identity: FileInfo,
         _handle: File,
     }
-    fn prepare(raw: &str) -> Result<Spec> {
+    fn prepare(raw: &str, version: Option<&String>, revision: Option<&String>) -> Result<Spec> {
         if raw.is_empty() || raw.contains(['\0', '*', '?']) && !raw.starts_with(r"\\?\") {
             return Err(Error::new(
                 "recycle",
@@ -318,6 +336,22 @@ mod windows {
         }
         let handle = open_shared(&path)?;
         let identity = information(&handle)?;
+        if let Some(expected) = revision
+            && crate::files::edit_revision(&handle, &handle.metadata()?)? != *expected
+        {
+            return Err(Error::new(
+                "stale_preview",
+                "选中文件已变化，请重新读取后再回收。",
+            ));
+        }
+        if let Some(expected) = version
+            && crate::files::preview_version(&path)? != *expected
+        {
+            return Err(Error::new(
+                "stale_preview",
+                "选中文件已变化，请重新读取后再回收。",
+            ));
+        }
         crate::files::validate_mutable_audio(&path)?;
         if identity.attributes & (FILE_ATTRIBUTE_REPARSE_POINT | 0x10) != 0 {
             return Err(Error::new("recycle", "文件不是可安全回收的普通文件"));
@@ -330,7 +364,12 @@ mod windows {
         })
     }
 
-    pub(super) fn run(paths: &[String], cancelled: &AtomicBool) -> Result<Value> {
+    pub(super) fn run(
+        paths: &[String],
+        versions: &std::collections::BTreeMap<String, String>,
+        revisions: &std::collections::BTreeMap<String, String>,
+        cancelled: &AtomicBool,
+    ) -> Result<Value> {
         let _apartment = Apartment::enter()?;
         let mut succeeded = Vec::new();
         let mut failed = Vec::new();
@@ -347,10 +386,10 @@ mod windows {
                 skipped.push(json!({"path":raw,"status":"duplicate","code":"duplicate","message":"本批次已处理相同路径"}));
                 continue;
             }
-            let spec = match prepare(raw) {
+            let spec = match prepare(raw, versions.get(raw), revisions.get(raw)) {
                 Ok(spec) => spec,
                 Err(error) => {
-                    failed.push(json!({"path":raw,"message":error.message}));
+                    failed.push(json!({"path":raw,"code":error.code,"message":error.message}));
                     continue;
                 }
             };

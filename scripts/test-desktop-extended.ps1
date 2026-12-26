@@ -18,6 +18,72 @@ $pictures = 0..2 | ForEach-Object {
     [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($colorData[$_]))
     $path
 }
+function Test-RiffdenDesktopSources {
+    $probe = Join-Path $run 'composition.wav'
+    New-RiffdenTestWave -Path $probe -Seconds 2
+    $before = (Get-FileHash -LiteralPath $probe).Hash
+    $task = (Invoke-RiffdenCheck @('task','begin')).task_id
+    $active = @('--task',$task)
+    $null = Invoke-RiffdenCheck ($active + @('list','import',$probe))
+    $null = Invoke-RiffdenCheck ($active + @('list','select',$probe))
+    $candidate = @{provider='itunes';id='test-compose';title='Example';artists=@('One','Two')
+        lyrics='[00:00.00]Alpha';translated_lyrics='[00:00.00]Beta'}
+    $selected = @{selected=@($candidate);providers=@('itunes');include_cover=$false;expand_selected=$true
+        lyric_translation_mode='translation';lyric_cleanup=@{remove_timestamps=$true};existing=@{ARTIST=@('Local')}}
+    $sourceFile = Join-Path $run 'compose.json'
+    [IO.File]::WriteAllText($sourceFile,($selected | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $preview = Invoke-RiffdenCheck ($active + @('online','compose','--input',$sourceFile))
+    if ($preview.updates.LYRICS[0].Trim() -ne 'Beta' -or $preview.updates.PSObject.Properties['ARTIST'] -or
+        $preview.field_sources.LYRICS.id -ne $candidate.id) { throw 'Desktop ignored supplied composition settings.' }
+    $staged = Invoke-RiffdenCheck ($active + @('online','compose-stage','--fields','LYRICS'))
+    $draft = Invoke-RiffdenCheck ($active + @('editor','get'))
+    if ($staged.written -or !$staged.staged -or $draft.fields.LYRICS.value.Trim() -ne 'Beta' -or
+        !$draft.fields.LYRICS.fill_empty -or $draft.fields.TITLE.mode -ne 'keep') { throw 'Wrong composed fields staged.' }
+    $null = Invoke-RiffdenCheck ($active + @('editor','discard'))
+    $alternative = $candidate.Clone()
+    $alternative.id = 'test-alternative'
+    $alternative.title = 'Second'
+    $alternative.lyrics = '[00:00.00]Alternate'
+    $fixture = @{candidate=$candidate;field_options=@{TITLE=@{enabled=$true;write_mode='tag';overwrite=$true}}
+        combine_sources=$false;skip_instrumental_lyrics=$false}
+    [IO.File]::WriteAllText($sourceFile,($fixture | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $read = Invoke-RiffdenCheck ($active + @('tags','read',$probe,'--versioned-preview'))
+    $online = Invoke-RiffdenCheck ($active + @('online','preview','--path',$probe,'--source-version',$read.source_version,'--input',$sourceFile))
+    if ($online.updates.TITLE[0] -ne 'Example') { throw 'Online preview ignored explicit title.' }
+    $staged = Invoke-RiffdenCheck ($active + @('online','stage','--path',$probe,'--input',$sourceFile))
+    $draft = Invoke-RiffdenCheck ($active + @('editor','get'))
+    if ($staged.written -or !$staged.staged -or $draft.fields.TITLE.value -ne 'Example') { throw 'Online staging failure.' }
+    $null = Invoke-RiffdenCheck ($active + @('editor','discard'))
+    $fixture.alternatives = @($alternative)
+    $fixture.field_options.LYRICS = @{enabled=$true;write_mode='tag';overwrite=$true}
+    [IO.File]::WriteAllText($sourceFile,($fixture | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $review = Invoke-RiffdenCheck ($active + @('review','open','--path',$probe,'--input',$sourceFile))
+    $lines = Invoke-RiffdenCheck ($active + @('review','select','--indices','0'))
+    $null = Invoke-RiffdenCheck ($active + @('review','edit','--text','Changed'))
+    $restored = Invoke-RiffdenCheck ($active + @('review','undo'))
+    if ($lines.selected_indices.Count -ne 1 -or $restored.current_lyrics -ne $review.current_lyrics) {
+        throw 'Line selection or undo did not preserve supplied review.'
+    }
+    $null = Invoke-RiffdenCheck ($active + @('review','close','--draft','discard'))
+    $match = Invoke-RiffdenCheck ($active + @('match','status','--preview',$review.preview))
+    $deselected = Invoke-RiffdenCheck ($active + @('match','select','--track','0','--no-selected'))
+    $choice = Invoke-RiffdenCheck ($active + @('match','candidate','--track','0','--id',$alternative.id))
+    if ($match.matches.Count -ne 1 -or $deselected.matches[0].selected -or !$choice.matches[0].selected -or
+        $choice.matches[0].candidate.id -ne $alternative.id) { throw 'Match selection did not update the candidate.' }
+    $staged = Invoke-RiffdenCheck ($active + @('match','stage','--track','0'))
+    $draft = Invoke-RiffdenCheck ($active + @('editor','get'))
+    if ($staged.written -or !$staged.staged -or $draft.fields.TITLE.value -ne $alternative.title) { throw 'Match staging failure.' }
+    $null = Invoke-RiffdenCheck ($active + @('editor','discard'))
+    $null = Invoke-RiffdenCheck ($active + @('editor','lyrics','--action','set','--text','aa AA aa'))
+    $edit = Invoke-RiffdenCheck ($active + @('editor','lyrics','--action','transform','--operation','replace',
+        '--find','aa','--no-case-sensitive','--match-index','1','--replacement','xx','--draft','merge'))
+    if ($edit.fields.LYRICS.value -cne 'aa xx aa') { throw 'Editing the second lyric occurrence changed other text.' }
+    $null = Invoke-RiffdenCheck ($active + @('editor','discard'))
+    if ((Get-FileHash -LiteralPath $probe).Hash -ne $before) { throw 'Desktop preview/staging modified a source.' }
+    $null = Invoke-RiffdenCheck @('task','end',$task)
+    Write-Host 'PASS desktop composition, preview, staging, candidate changes, lyric line selection, undo and indexed replacement'
+}
+
 function Test-RiffdenDesktopDrafts {
     $track = Join-Path $run 'first draft.wav'
     New-RiffdenTestWave -Path $track
@@ -145,16 +211,18 @@ function Test-RiffdenDesktopDrafts {
     Write-Host "Player initial $($p.state) state $($s.state) position $($s.position_ms) then $($paused.state) at $($paused.position_ms) follow $($paused.follow)"
 
     if ($s.position_ms -le 0 -or $paused.position_ms -lt 800 -or !$paused.follow -or $paused.state -ne 'paused') { throw 'Player seek or follow failed' }
+    # Opening can return before the XAML Loaded event creates the first rows.
+    $reviewReady = Invoke-RiffdenCheck ($active + @('review','status'))
     $text = (1..1024 | ForEach-Object { '[{0:00}:{1:00}.00]line{2}' -f [math]::Floor($_ / 60),($_ % 60),$_ }) -join [Environment]::NewLine
     $long = Join-Path $run 'long.json'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     for ($i = 0; $i -lt 5; $i++) {
         [IO.File]::WriteAllText($long, (@{text = "$text-$i"} | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
         $afterEdit = Invoke-RiffdenCheck ($active + @('review','edit','--input',$long))
-        if ($review.comparison_rows_created -lt 8 -or $afterEdit.comparison_rows_created -ne $review.comparison_rows_created -or
-            $afterEdit.lines.Count -ne 1024) { throw 'Edit recreated tag comparison controls or failed to parse' }
+        if ($reviewReady.comparison_rows_created -lt 8 -or $afterEdit.comparison_rows_created -ne $reviewReady.comparison_rows_created -or
+            $afterEdit.lines.Count -ne 1024) { throw "Unexpected review controls before=$($reviewReady.comparison_rows_created) after=$($afterEdit.comparison_rows_created) tagrows=$($review.tags.Count) lines=$($afterEdit.lines.Count) length=$($afterEdit.current_lyrics.Length)" }
     }
-    Write-Host "PASS D10 rows=$($review.comparison_rows_created) edits=5 lines=1024 recreated=0 total_ms=$($clock.ElapsedMilliseconds)"
+    Write-Host "PASS D10 rows=$($reviewReady.comparison_rows_created) edits=5 lines=1024 recreated=0 total_ms=$($clock.ElapsedMilliseconds)"
     $edit=Invoke-RiffdenCheck ($active+@('review','edit','--text','[00:01.00]ManualStage'))
     $closed=Invoke-RiffdenCheck ($active+@('review','close','--draft','preserve'))
     $reopen=Invoke-RiffdenCheck ($active+@('review','open','--preview',$review.preview,'--path',$track))
@@ -221,6 +289,7 @@ function Test-RiffdenDesktopDisconnect {
              $null=Invoke-RiffdenCheck @('task','end',$task)
           }else{
              $reply=ConvertFrom-Json -InputObject ($responseTask.GetAwaiter().GetResult())
+             Assert-RiffdenReceipt $reply
              Write-Host "Cancelled receipt exit $($client.ExitCode) status $($reply.status) counts $($reply.data.summary | ConvertTo-Json -Compress)"
              $late=Invoke-RiffdenCheck @('--task',$task,'tags','set',$songs[47],'--set','TITLE=Late') -ExpectedExit 130
              if ($client.ExitCode -ne 130 -or $late.code -ne 'task_stopped' -or $reply.data.summary.total -ne 48 -or
@@ -331,6 +400,7 @@ function Test-RiffdenDesktopMidWrite {
         if(!$client.WaitForExit(30000)){throw 'Match apply timeout'}
         $reply=$response.GetAwaiter().GetResult()|ConvertFrom-Json
         if(!$sawSecond){ Write-Host "Missed second stage: $($reply |ConvertTo-Json -Depth 7 -Compress)"; throw 'Missed second file' }
+        Assert-RiffdenReceipt $reply
         $summary=$reply.data.summary
         Write-Host "Button invoked on second file at $seenAt ms, returned $($clock.ElapsedMilliseconds) ms. Exit $($client.ExitCode) status $($reply.status)"
         Write-Host "Summary $($summary|ConvertTo-Json -Compress)"
@@ -410,6 +480,7 @@ function Test-RiffdenDesktopLargeLibrary {
     }
 }
 
+Test-RiffdenDesktopSources
 Test-RiffdenDesktopDrafts
 Test-RiffdenDesktopDisconnect
 Test-RiffdenDesktopMidWrite

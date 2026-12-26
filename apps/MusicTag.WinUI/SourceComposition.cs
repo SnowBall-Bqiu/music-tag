@@ -43,8 +43,14 @@ public sealed partial class MainViewModel
             var requestedPriority = request?["priority"]?.Deserialize<Dictionary<string, string[]>>(CoreClient.JsonOptions);
             payload = await _core.ExecuteAsync("source_merge_preview", new
             {
-                query, existing, has_cover = Pictures.Count > 0, mode, selected = selected ?? [], providers = requestedProviders ?? EnabledProviders(), priority = requestedPriority ?? SourceFieldPriority,
-                include_lyrics = includeLyrics, include_cover = includeCover
+                query, mode, selected = selected ?? [],
+                existing = request?["existing"]?.Deserialize<Dictionary<string, string[]>>(CoreClient.JsonOptions) ?? existing,
+                has_cover = request?["has_cover"]?.GetValue<bool>() ?? (Pictures.Count > 0),
+                providers = requestedProviders ?? EnabledProviders(), priority = requestedPriority ?? SourceFieldPriority,
+                include_lyrics = includeLyrics, include_cover = includeCover,
+                expand_selected = request?["expand_selected"]?.GetValue<bool>() ?? false,
+                lyric_translation_mode = request?["lyric_translation_mode"]?.GetValue<string>(),
+                lyric_cleanup = request?["lyric_cleanup"]
             });
             var result = payload.Value.Deserialize<SourceMergeResponse>(CoreClient.JsonOptions) ?? new SourceMergeResponse();
             if (result.Cancelled || _cancelRequested) { Status = "组合预览已取消，编辑内容保持不变。"; return; }

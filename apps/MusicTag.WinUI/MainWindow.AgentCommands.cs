@@ -46,6 +46,12 @@ public sealed partial class MainWindow
             await AgentSelectAsync(paths, args, token, allowMissing: true);
             token.ThrowIfCancellationRequested();
         }
+        if ((command == "recycle" || command == "save" && args["selected"]?.GetValue<bool>() == true)
+            && args["edit_revisions"] is null)
+        {
+            var revisions = ViewModel.AgentRevisions(paths);
+            if (revisions.Count > 0) args["edit_revisions"] = JsonSerializer.SerializeToNode(revisions);
+        }
         ClearAgentPreview();
         if (command == "save")
         {

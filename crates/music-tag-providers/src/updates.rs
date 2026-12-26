@@ -83,7 +83,9 @@ async fn latest() -> Result<Option<Value>, String> {
         .send()
         .await
         .map_err(|error| {
-            if error.is_timeout() {
+            if let Some(issue) = super::certificate_issue(&error) {
+                format!("GitHub：{issue}")
+            } else if error.is_timeout() {
                 "检查更新超时，请稍后重试".to_owned()
             } else if error.is_connect() {
                 "无法连接 GitHub 更新服务，请检查网络".to_owned()

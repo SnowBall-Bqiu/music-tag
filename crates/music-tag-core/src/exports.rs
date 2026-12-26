@@ -537,12 +537,31 @@ pub(crate) fn preview(
                 warnings.push("APEv2 仅支持一张正面和一张背面封面。".into());
             }
             let layers = args.get("mp3_layers").unwrap_or(&settings["mp3_layers"]);
+            let mut layer_conflicts = Vec::new();
             if audio.format.eq_ignore_ascii_case("mp3")
                 && audio
                     .tag_formats
                     .iter()
                     .any(|v| matches!(v.as_str(), "APEv2" | "ID3v1"))
             {
+                let detailed = files::read(path)?;
+                for family in ["APEv2", "ID3v1"] {
+                    if let Some(values) = detailed.tag_layers.get(family) {
+                        for (key, prior) in values {
+                            if !options.clear
+                                && changes
+                                    .get(key)
+                                    .is_none_or(|value| value.as_ref() == Some(prior))
+                            {
+                                continue;
+                            }
+                            layer_conflicts.push(json!({"family": family, "field": key, "before": prior,
+                                "action": if options.clear || layers == "remove_legacy" {"remove_layer"}
+                                    else if layers == "primary" {"keep"} else if family == "ID3v1" {"sync_if_representable"}
+                                    else {"sync"}}));
+                        }
+                    }
+                }
                 warnings.push(
                     if options.clear || layers == "remove_legacy" {
                         "本次将移除 ID3v1 和 APEv2 旧层。"
@@ -586,7 +605,7 @@ pub(crate) fn preview(
                 return Err(Error::new("stale_preview", "预览时文件已改变"));
             }
             Ok(
-                json!({"path":raw,"source_version":version,"format":audio.format,"tag_formats":audio.tag_formats,"capabilities":capabilities,"updates":changes,"clear":options.clear,"warnings":warnings,"exports":exports}),
+                json!({"path":raw,"source_version":version,"format":audio.format,"tag_formats":audio.tag_formats,"layer_conflicts":layer_conflicts,"capabilities":capabilities,"updates":changes,"clear":options.clear,"warnings":warnings,"exports":exports}),
             )
         })();
         items.push(row.unwrap_or_else(|err| json!({"path":raw,"code":err.code,"error":err.message,"warnings":[],"exports":[]})));

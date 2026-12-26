@@ -87,6 +87,15 @@ public sealed partial class MainViewModel
             versions[path] = row.GetProperty("source_version").GetString()!;
             foreach (var warning in row.GetProperty("warnings").EnumerateArray())
                 messages.Add(System.IO.Path.GetFileName(path) + " · " + L10n.Message(warning.GetString()!));
+            if (row.TryGetProperty("layer_conflicts", out var conflicts))
+                foreach (var conflict in conflicts.EnumerateArray())
+                {
+                    string action = conflict.GetProperty("action").GetString() switch
+                    {
+                        "remove_layer" => "移除旧层", "sync" => "同步", "sync_if_representable" => "可表示时同步", _ => "保留旧值"
+                    };
+                    messages.Add($"{conflict.GetProperty("family")} · {conflict.GetProperty("field")} · {L10n.T(action)}");
+                }
             foreach (var output in row.GetProperty("exports").EnumerateArray())
             {
                 string action = output.GetProperty("action").GetString() switch

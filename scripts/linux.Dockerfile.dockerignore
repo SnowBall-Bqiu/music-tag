@@ -8,6 +8,7 @@
 !native/taglib-bridge/**
 !skills/riffden/**
 !scripts/test-linux.py
+!scripts/receipt_schema.py
 !scripts/test-portable.py
 !scripts/test-protection.py
 !scripts/test-formats.py

@@ -135,6 +135,14 @@ public sealed partial class MainViewModel
         if (draft.Pictures is not null) await PreviewCoverAsync(Pictures.FirstOrDefault());
     }
 
+    internal Dictionary<string, string> AgentRevisions(IEnumerable<string> paths)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string path in paths)
+            if (_editRevisions.TryGetValue(AgentPath(path), out string? revision)) result[path] = revision;
+        return result;
+    }
+
     internal object AgentEditorState() => new
     {
         paths = _selection.Select(item => item.Path).ToArray(),

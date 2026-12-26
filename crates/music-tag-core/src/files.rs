@@ -892,7 +892,10 @@ fn save_with_context(
                 paths: Vec::new(),
                 updates,
                 pictures: prepared_pictures,
-                intent: Default::default(),
+                intent: SaveIntent {
+                    mp3_layers: Some(layers),
+                    ..Default::default()
+                },
                 clear: options.clear,
                 id3v2_version: options.id3v2_version,
                 keep_modified_time: options.keep_modified_time,
@@ -963,6 +966,7 @@ fn save_with_context(
             let id = store::record(
                 root,
                 &original,
+                &check,
                 backup.as_ref().map(|value| value.0.as_path()),
                 operation_id,
                 &saved_hash,
@@ -1335,6 +1339,57 @@ fn normalize_picture_metadata(
     })
 }
 
+fn verify_mpeg_layers(
+    original: &AudioFile,
+    after: &AudioFile,
+    options: &SaveOptions,
+) -> Result<()> {
+    use music_tag_taglib::LayerPolicy;
+    let policy = options.intent.mp3_layers.unwrap_or(LayerPolicy::Sync);
+    for family in ["APEv2", "ID3v1"] {
+        let prior = original.tag_layers.get(family);
+        let saved = after.tag_layers.get(family);
+        if options.clear || policy == LayerPolicy::RemoveLegacy {
+            if after.tag_formats.iter().any(|name| name == family) {
+                return Err(Error::new(
+                    "verification",
+                    format!("未能移除 {family} 标签，原文件未被替换"),
+                ));
+            }
+            continue;
+        }
+        let none = BTreeMap::new();
+        let old = prior.unwrap_or(&none);
+        let new = saved.unwrap_or(&none);
+        for key in old.keys().chain(new.keys()) {
+            let before = old.get(key).filter(|v| !v.is_empty());
+            let actual = new.get(key).filter(|v| !v.is_empty());
+            let update = options
+                .updates
+                .get(key)
+                .filter(|_| policy == LayerPolicy::Sync && before.is_some());
+            let target =
+                update.map_or(before, |item| item.as_ref().filter(|list| !list.is_empty()));
+            // ID3v1 cannot store every ID3v2 value. The explicitly documented
+            // fallback is the original field, never truncation or another value.
+            let retained =
+                family == "ID3v1" && update.is_some() && target.is_some() && actual == before;
+            let canonical_genre = family == "ID3v1"
+                && key == "GENRE"
+                && target.zip(actual).is_some_and(|(want, got)| {
+                    want.len() == 1 && got.len() == 1 && want[0].eq_ignore_ascii_case(&got[0])
+                });
+            if actual != target && !retained && !canonical_genre {
+                return Err(Error::new(
+                    "verification",
+                    format!("{family} 中的字段 {key} 与预期不符，原文件未被替换"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_write(original: &AudioFile, after: &AudioFile, options: &SaveOptions) -> Result<()> {
     // Zero means unknown for some formats, including raw AAC and long files.
     // Millisecond estimates can differ slightly after a container is rewritten.
@@ -1351,10 +1406,26 @@ fn verify_write(original: &AudioFile, after: &AudioFile, options: &SaveOptions) 
             "写入后的音频属性变化，已中止替换原文件",
         ));
     }
-    for (key, value) in &original.tags {
+    // TagLib's preferred map can switch to APE or ID3v1 after the last
+    // ID3v2 field is removed. Validate all families independently in that case.
+    let empty = BTreeMap::new();
+    let (old_tags, saved_tags) = if !original.tag_layers.is_empty() || !after.tag_layers.is_empty()
+    {
+        verify_mpeg_layers(original, after, options)?;
+        let old = original.tag_layers.get("ID3v2").unwrap_or(&original.tags);
+        let saved = if after.tag_layers.is_empty() {
+            &after.tags
+        } else {
+            after.tag_layers.get("ID3v2").unwrap_or(&empty)
+        };
+        (old, saved)
+    } else {
+        (&original.tags, &after.tags)
+    };
+    for (key, value) in old_tags {
         if !options.clear
             && !options.updates.contains_key(key)
-            && after.tags.get(key).filter(|values| !values.is_empty())
+            && saved_tags.get(key).filter(|values| !values.is_empty())
                 != Some(value).filter(|values| !values.is_empty())
         {
             return Err(Error::new(
@@ -1364,10 +1435,10 @@ fn verify_write(original: &AudioFile, after: &AudioFile, options: &SaveOptions) 
         }
     }
     if !options.clear {
-        for (key, values) in &after.tags {
+        for (key, values) in saved_tags {
             if !values.is_empty()
                 && !options.updates.contains_key(key)
-                && original.tags.get(key) != Some(values)
+                && old_tags.get(key) != Some(values)
             {
                 return Err(Error::new(
                     "verification",
@@ -1388,7 +1459,7 @@ fn verify_write(original: &AudioFile, after: &AudioFile, options: &SaveOptions) 
         ));
     }
     for (key, value) in &options.updates {
-        let actual = after.tags.get(key).filter(|v| !v.is_empty());
+        let actual = saved_tags.get(key).filter(|v| !v.is_empty());
         let expected = value.as_ref().filter(|v| !v.is_empty());
         if actual != expected {
             return Err(Error::new(
@@ -3087,6 +3158,7 @@ mod safety_regression_tests {
             channels: 1,
             bits_per_sample: 16,
             tag_formats: vec![],
+            tag_layers: BTreeMap::new(),
             tags: BTreeMap::new(),
             pictures: vec![picture],
         }
@@ -3504,23 +3576,38 @@ mod safety_regression_tests {
             Some(&exports),
         )
         .unwrap();
-        assert_eq!(result["succeeded"][0]["tag_saved"], true, "{result}");
-        assert_eq!(result["succeeded"][0]["partial"], true, "{result}");
+        // A pending move is more serious than a normal export failure.
+        // Keep the audio receipt and both sidecar diagnostics, never auto-retry.
+        assert_eq!(result["succeeded"], json!([]));
+        let pending = &result["uncertain"][0];
+        assert_eq!(pending["tag_saved"], true, "{result}");
+        assert_eq!(pending["code"], "replace_partial");
+        assert_eq!(pending["exports"].as_array().unwrap().len(), 2);
+        assert!(
+            pending["exports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["status"] == "uncertain")
+        );
+        assert!(pending["retry"].is_null());
         assert_eq!(read(&file).unwrap().tags["TITLE"], ["Audio tags can save"]);
         let settings: Value = serde_json::from_str(&app.execute_json(&json!({"command":"settings_save","args":{"settings":{"save_sidecar_lyrics":true,"lyrics_directory":display(&root),"lyrics_filename_pattern":"custom-output"}}}).to_string())).unwrap();
         assert_eq!(settings["ok"], true, "{settings}");
         options.updates =
             BTreeMap::from([("LYRICS".into(), Some(vec!["[00:01]New tag lyrics".into()]))]);
         let result = save(&root, options, &AtomicBool::new(false)).unwrap();
-        assert_eq!(result["succeeded"][0]["tag_saved"], true, "{result}");
+        assert_eq!(result["uncertain"][0]["tag_saved"], true, "{result}");
+        assert_eq!(result["uncertain"][0]["exports"][0]["status"], "uncertain");
+        assert_eq!(result["uncertain"][0]["exports"][0]["automatic"], true);
         assert!(
-            result["succeeded"][0]["warnings"]
+            result["uncertain"][0]["warnings"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|value| value.as_str().is_some_and(
-                    |value| value.contains("歌词导出失败") && value.contains("恢复记录")
-                )),
+                .any(|value| value
+                    .as_str()
+                    .is_some_and(|value| value.contains("未写入") && value.contains("恢复记录"))),
             "{result}"
         );
         for target in [lyrics, cover, custom] {

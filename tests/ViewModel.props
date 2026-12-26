@@ -5,6 +5,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/L10n.cs" Link="Production/L10n.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/LocalizedErrors.cs" Link="Production/LocalizedErrors.cs" />
     <!-- Compile the production call layer: never copy its import implementation. -->
+    <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/ViewedCoverCache.cs" Link="Production/ViewedCoverCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/AgentRequestLedger.cs" Link="Production/AgentRequestLedger.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/MainViewModel.SaveProgress.cs" Link="Production/MainViewModel.SaveProgress.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../apps/MusicTag.WinUI/MainViewModel.cs" Link="Production/MainViewModel.cs" />

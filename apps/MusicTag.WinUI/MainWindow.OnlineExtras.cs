@@ -164,27 +164,7 @@ public sealed partial class MainWindow
     });
 
     private static string ViewedCoverFolder => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Riffden-ViewedCovers");
-    private static void CleanupViewedCovers()
-    {
-        try
-        {
-            var folder = new DirectoryInfo(ViewedCoverFolder);
-            if (!folder.Exists || folder.Attributes.HasFlag(System.IO.FileAttributes.ReparsePoint)) return;
-            foreach (var file in folder.EnumerateFiles("cover-*", SearchOption.TopDirectoryOnly))
-            {
-                try
-                {
-                    var name = System.IO.Path.GetFileNameWithoutExtension(file.Name);
-                    if (name.Length == 38 && Guid.TryParseExact(name[6..], "N", out _) &&
-                        file.Extension is ".jpg" or ".png" or ".gif" or ".webp" or ".bmp" &&
-                        !file.Attributes.HasFlag(System.IO.FileAttributes.ReparsePoint) && file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-2))
-                        file.Delete();
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-    }
+    private static void CleanupViewedCovers() => ViewedCoverCache.Cleanup(ViewedCoverFolder, DateTime.UtcNow);
 
     private async void OnOpenFullCover(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
     {
@@ -192,26 +172,9 @@ public sealed partial class MainWindow
         var picture = CoverList.SelectedItem as Picture ?? ViewModel.Pictures.FirstOrDefault();
         if (picture is null)
             throw new InvalidOperationException(L10n.T("没有可导出的封面。"));
-        string extension = picture.MimeType.ToLowerInvariant() switch
-        {
-            "image/jpeg" => ".jpg", "image/png" => ".png", "image/gif" => ".gif",
-            "image/bmp" => ".bmp", "image/webp" => ".webp",
-            _ => throw new InvalidOperationException(L10n.T("当前封面格式无法在外部查看器打开。"))
-        };
-        await ViewModel.RunAsync("正在打开原始封面…", async () =>
-        {
-            var folder = Directory.CreateDirectory(ViewedCoverFolder);
-            if (folder.Attributes.HasFlag(System.IO.FileAttributes.ReparsePoint)) throw new IOException(L10n.T("临时封面目录不能是链接。"));
-            await Task.Run(CleanupViewedCovers);
-            var path = System.IO.Path.Combine(folder.FullName, $"cover-{Guid.NewGuid():N}{extension}");
-            await ViewModel.Core.ExecuteAsync("cover_export", new { picture, path, overwrite = false });
-            var file = await StorageFile.GetFileFromPathAsync(path);
-            if (!await Launcher.LaunchFileAsync(file))
-            {
-                System.IO.File.Delete(path);
-                throw new InvalidOperationException(L10n.T("Windows 未能打开图片查看器。"));
-            }
-        });
+        await ViewModel.RunAsync("正在打开原始封面…", () =>
+            ViewedCoverCache.OpenAsync(ViewedCoverFolder, ViewModel.Core, picture, async path =>
+                await Launcher.LaunchFileAsync(await StorageFile.GetFileFromPathAsync(path))));
     });
 
     private async void OnOpenTrackReference(object sender, RoutedEventArgs e) => await SafeAsync(async () =>

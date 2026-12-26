@@ -14,7 +14,7 @@ use std::{
 // Imported dates may be in the future. Native commits use monotonically
 // increasing IDs. Only imported rows are ordered by the source timestamp.
 const NEWEST: &str = "(operation_state='imported') ASC,CASE WHEN operation_state='imported' THEN julianday(created_at) END DESC,id DESC";
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 
 pub fn path_key(path: &str) -> String {
     let normalized = std::fs::canonicalize(path).ok();
@@ -83,6 +83,7 @@ pub fn connect(root: &Path) -> Result<Connection> {
         ("source_streams", "TEXT"),
         ("source_sha256", "TEXT"),
         ("expected_sha256", "TEXT"),
+        ("tag_changes", "TEXT"),
         ("fingerprint_identity", "TEXT"),
         ("operation_state", "TEXT NOT NULL DEFAULT 'saved'"),
     ] {
@@ -149,6 +150,7 @@ pub fn file_hash(path: &Path) -> Result<String> {
 pub fn record(
     root: &Path,
     original: &AudioFile,
+    verified: &AudioFile,
     backup: Option<&Path>,
     operation_id: &str,
     expected_hash: &str,
@@ -175,16 +177,30 @@ pub fn record(
     } else {
         None
     };
+    // Record differences in the verified staging file. Changes to the current
+    // file must never alter the comparison shown for an earlier save.
+    // A null value means removal. A null patch means no known postimage.
+    let mut changes = serde_json::Map::new();
+    for (key, values) in &verified.tags {
+        if original.tags.get(key) != Some(values) {
+            changes.insert(key.clone(), json!(values));
+        }
+    }
+    for key in original.tags.keys() {
+        if !verified.tags.contains_key(key) {
+            changes.insert(key.clone(), Value::Null);
+        }
+    }
     let source_mtime = crate::files::modified_stamp(&std::fs::metadata(source)?);
     let tx = conn.transaction()?;
     let key = path_key(&original.path);
     ensure_settled(&tx, &key)?;
     tx.execute(
         "INSERT INTO history(path,path_key,created_at,tags,backup_path,backup_sha256,source_mtime,operation_state,
-            source_identity,source_streams,source_sha256,expected_sha256)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9,?10,?11)",
+            source_identity,source_streams,source_sha256,expected_sha256,tag_changes)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9,?10,?11,?12)",
         params![original.path,key,Utc::now().to_rfc3339(),serde_json::to_string(&original.tags)?,
-            backup_name,backup_hash,source_mtime,identity,serde_json::to_string(&streams)?,source_hash,expected_hash],
+            backup_name,backup_hash,source_mtime,identity,serde_json::to_string(&streams)?,source_hash,expected_hash,serde_json::to_string(&changes)?],
     )?;
     let history_id = tx.last_insert_rowid();
     insert_operation(&tx, operation_id, "save")?;
@@ -356,16 +372,21 @@ pub fn set_fingerprint(root: &Path, id: i64, path: &Path, expected_hash: &str) -
 
 pub fn history(root: &Path, path: &str) -> Result<Value> {
     let conn = connect(root)?;
-    let mut statement = conn.prepare(&format!("SELECT id,path,created_at,tags,backup_path,fingerprint_size,fingerprint_mtime,fingerprint_sha256,operation_state
+    let mut statement = conn.prepare(&format!("SELECT id,path,created_at,tags,backup_path,fingerprint_size,fingerprint_mtime,fingerprint_sha256,operation_state,tag_changes
         FROM history WHERE path_key=?1 ORDER BY {NEWEST} LIMIT 1000"))?;
     let rows = statement.query_map([path_key(path)], |row| {
         let tags: String = row.get(3)?;
         let backup: Option<String> = row.get(4)?;
         let hash: Option<String> = row.get(7)?;
         let state: String = row.get(8)?;
+        let changes = if matches!(state.as_str(), "saved" | "undo_pending") {
+            row.get::<_, Option<String>>(9)?.and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object)
+        } else {
+            None
+        };
         Ok((json!({"id":row.get::<_,i64>(0)?,"path":row.get::<_,String>(1)?,
             "created_at":row.get::<_,String>(2)?,"tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!({})),
-            "can_undo":false,"operation_state":state}), backup, row.get::<_,Option<u64>>(5)?, row.get::<_,Option<i64>>(6)?, hash,state))
+            "can_undo":false,"operation_state":state,"tag_changes":changes}), backup, row.get::<_,Option<u64>>(5)?, row.get::<_,Option<i64>>(6)?, hash,state))
     })?;
     let mut result = Vec::new();
     for (index, row) in rows.enumerate() {

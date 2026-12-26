@@ -234,7 +234,24 @@ public sealed class HistoryItem
     public Dictionary<string, string[]> Tags { get; set; } = [];
     [JsonIgnore] public string ArtistSeparator { get; set; } = "; ";
     public string Tag(string key) => string.Join(key is "ARTIST" or "ALBUMARTIST" ? ArtistSeparator : "; ", Tags.GetValueOrDefault(key) ?? []);
-    [JsonIgnore] public string Display => $"{CreatedAt} · {RestoreState} · {Tag("TITLE")} · {Tag("ARTIST")} · {Tag("ALBUM")}";
+    public Dictionary<string, string[]?>? TagChanges { get; set; }
+    [JsonIgnore] public string DisplayTime => DateTimeOffset.TryParse(CreatedAt, out var timestamp)
+        ? timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : CreatedAt;
+    [JsonIgnore] public string Display => $"{CreatedAt} · {RestoreState} · {Tag("TITLE")} · {Tag("ARTIST")} · {Tag("ALBUM")} · "
+        + L10n.F("年份 {0} · 音轨 {1} · 碟号 {2}", Tag("DATE"), Tag("TRACKNUMBER"), Tag("DISCNUMBER"));
+
+    internal IEnumerable<(string Key, string Before, string After)> Differences(AudioSummary current)
+    {
+        IEnumerable<string> keys = TagChanges is null
+            ? Tags.Keys.Union(current.Tags.Keys, StringComparer.OrdinalIgnoreCase)
+            : TagChanges.Keys;
+        foreach (string key in keys.Order(StringComparer.OrdinalIgnoreCase))
+        {
+            var after = TagChanges is null ? current.Tags.GetValueOrDefault(key) : TagChanges[key];
+            if ((Tags.GetValueOrDefault(key) ?? []).SequenceEqual(after ?? [])) continue;
+            yield return (key, Tag(key), string.Join(key is "ARTIST" or "ALBUMARTIST" ? ArtistSeparator : "; ", after ?? []));
+        }
+    }
 }
 
 public sealed class BatchMatch : ObservableObject

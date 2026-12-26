@@ -9,6 +9,7 @@
 #include <tvariant.h>
 #include <attachedpictureframe.h>
 #include <id3v2tag.h>
+#include <id3v1tag.h>
 #include <id3v2header.h>
 #include <mpegfile.h>
 #include <flacfile.h>
@@ -253,6 +254,15 @@ struct mt_file {
   bool has_pictures = false;
   int has_video = 0;
 
+  void exportProperties(const TagLib::PropertyMap &map) {
+    exported.clear();
+    for(const auto &[key, values] : map) {
+      Property item{utf8(key), {}};
+      for(const auto &value : values) item.second.push_back(utf8(value));
+      exported.push_back(std::move(item));
+    }
+  }
+
   explicit mt_file(const mt_path_char *path, bool summary = false) :
     ref(open_file(path, summary)),
     summary_only(summary) {
@@ -275,11 +285,7 @@ struct mt_file {
       riffden::readAsfExtensions(*asf->tag(), properties);
     tag_families = tag_formats(ref.file());
     has_video = video_tracks(ref.file());
-    for(auto it = properties.begin(); it != properties.end(); ++it) {
-      Property item{utf8(it->first), {}};
-      for(const auto &value : it->second) item.second.push_back(utf8(value));
-      exported.push_back(std::move(item));
-    }
+    exportProperties(properties);
     has_pictures = ref.complexPropertyKeys().contains("PICTURE");
     if(!summary) for(const auto &value : ref.complexProperties("PICTURE")) {
       Picture picture;
@@ -419,6 +425,25 @@ const char *mt_format(const mt_file *file) { return file ? file->format.c_str() 
 size_t mt_tag_format_count(const mt_file *file) { return file ? file->tag_families.size() : 0; }
 const char *mt_tag_format(const mt_file *file, size_t index) {
   return file && index < file->tag_families.size() ? file->tag_families[index].c_str() : nullptr;
+}
+int mt_select_property_layer(mt_file *file, uint32_t layer) {
+  return guarded([&] {
+    auto &f = checked(file);
+    if(layer == 0) {
+      f.exportProperties(f.properties);
+      return;
+    }
+    auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(f.ref.file());
+    if(!mpeg) throw std::invalid_argument("Tag layer selection requires MPEG audio");
+    TagLib::PropertyMap map;
+    switch(layer) {
+    case 1: if(mpeg->hasID3v2Tag()) map = mpeg->ID3v2Tag()->properties(); break;
+    case 2: if(mpeg->hasAPETag()) map = mpeg->APETag()->properties(); break;
+    case 3: if(mpeg->hasID3v1Tag()) map = mpeg->ID3v1Tag()->properties(); break;
+    default: throw std::invalid_argument("Invalid property layer");
+    }
+    f.exportProperties(map);
+  });
 }
 size_t mt_property_count(const mt_file *file) { return file ? file->exported.size() : 0; }
 const char *mt_property_key(const mt_file *file, size_t index) {

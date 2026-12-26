@@ -224,7 +224,9 @@ async fn json(
         .send()
         .await
         .map_err(|error| {
-            if error.is_timeout() {
+            if let Some(issue) = super::certificate_issue(&error) {
+                format!("{provider}：{issue}")
+            } else if error.is_timeout() {
                 format!("{provider} 请求超时")
             } else if error.is_connect() {
                 format!("无法连接 {provider} 服务")

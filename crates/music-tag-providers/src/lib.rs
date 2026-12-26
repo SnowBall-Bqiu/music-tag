@@ -572,7 +572,7 @@ async fn fetch_musicbrainz_json(client: &Client, request_url: Url) -> Result<Val
                         return read_json(response).await;
                     }
                 }
-                Err(error) if (error.is_timeout() || error.is_connect()) && attempt < 2 => {
+                Err(error) if attempt < 2 && (error.is_timeout() || error.is_connect()) && certificate_issue(&error).is_none() => {
                     drop(permit);
                     tokio::time::sleep(Duration::from_secs(2u64 << attempt)).await;
                 }
@@ -608,13 +608,52 @@ async fn qq_request(client: &Client, payload: Value) -> Result<Value, String> {
     read_json(response).await
 }
 
+// Report actionable categories only. Transport errors may retain a URL with
+// the user's search text, metadata or a provider key. Never format those URLs.
+fn certificate_issue(mut error: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    use rustls::CertificateError;
+    for _ in 0..16 {
+        if let Some(rustls::Error::InvalidCertificate(reason)) =
+            error.downcast_ref::<rustls::Error>()
+        {
+            return Some(match reason {
+                CertificateError::UnknownIssuer => "无法验证服务证书的签发机构，已中止连接",
+                CertificateError::NotValidForName
+                | CertificateError::NotValidForNameContext { .. } => {
+                    "服务证书与主机名不匹配，已中止连接"
+                }
+                CertificateError::Expired
+                | CertificateError::ExpiredContext { .. }
+                | CertificateError::NotValidYet
+                | CertificateError::NotValidYetContext { .. } => {
+                    "服务证书不在有效期内，请检查系统时间"
+                }
+                _ => "服务证书验证失败，已中止连接",
+            });
+        }
+        if let Some(inner) = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            error = inner;
+        } else {
+            error = error.source()?;
+        }
+    }
+    None
+}
+
 fn network_error(error: reqwest::Error) -> String {
-    if error.is_timeout() {
+    if let Some(message) = certificate_issue(&error) {
+        message.into()
+    } else if error.is_timeout() {
         "请求超时，请稍后重试".into()
     } else if error.is_connect() {
         "无法连接数据源，请检查网络连接".into()
+    } else if error.is_decode() || error.is_body() {
+        "网络响应不完整或无法解码".into()
     } else {
-        format!("网络请求失败：{error}")
+        "网络请求失败".into()
     }
 }
 

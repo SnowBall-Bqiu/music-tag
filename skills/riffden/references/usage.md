@@ -181,6 +181,9 @@ $plan.data.items | ConvertTo-Json -Depth 8
 - 图片可传字节数组或 Base64。`--compact-pictures` 使返回使用 Base64。`picture_mode` 支持 `append`、`replace_front`、`replace_all`。独立写入图片数组的默认行为为整体替换，多选桌面编辑默认追加。
 - 自动歌词输出、直接导出和批量导出默认保护已有目标。直接导出仅在用户要求覆盖同类文件时才传 `--overwrite`。在线策略中明确选择覆盖的输出按逐项策略执行。
 - 音频已提交但旁挂失败时，检查 `data.succeeded` 和 `data.failed` 中的 `retry` 对象，将它们原样装入 `{"items":[...]}` 传给 `batch retry --input -`。它只处理失败的输出。若目标已存在，应先核对文件，不要为重试移除他人文件。
+- `online preview` 仅凭候选和现有字段可以预览。要绑定具体音频，先用 `tags read 文件 --versioned-preview`，再将相同的 `path` 和返回的 `source_version` 一起传给预览。文件变化后重新读取、生成并核对预览，禁止把旧复核结果套到同路径的新文件。
+- `tags history` 的 `tags` 是保存前的文字标签。`tag_changes` 仅含当次核验后的变化字段，其中单个字段值为 `null` 代表被移除。整个 `tag_changes` 为 `null` 时缺少可验证的写后值。`backup_status` 与 `can_undo` 表示实际可恢复性。
+- `files recycle` 仅限 Windows。显式路径可用 `source_versions` 传入每份文件的 `source_version`，与 `tags read 文件 --versioned-preview` 配套使用。桌面选区会复核载入时的文件身份。已变化的文件需要重新读取和确认。回收不处理旁挂，程序没有永久删除回退。
 - `files pending` 显示尚未核实的写入及移动。仅对 `kind=write`，检查文件与备份后可执行 `files confirm 文件 --history-id N --source-version VERSION`。`--keep-current` 明确接受外部修改并保留备份，不能跨越该记录继续撤销。移动未决时须单独核对原件、目标和恢复副本。
 - `migration preview 目录` 生成旧配置导入确认单，传 `migration import 目录 --preview-id ID` 执行同一计划。`settings set --input -` 可通过标准输入设置 `lastfm_api_key`。普通设置读取只返回配置状态，不返回密钥。
 

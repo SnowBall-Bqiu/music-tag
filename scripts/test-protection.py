@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+import receipt_schema
+
 audit = runpy.run_path(str(Path(__file__).resolve().parents[1] / "docs/riffden-audit-repro.py"))
 
 
@@ -24,12 +26,7 @@ class Release(audit["Probe"]):
         self.checked = set()
         super().__init__(executable, root)
         commands = self.call("schema")["commands"]
-        self.commands = {c["command"]: c for c in commands}
-        assert len(self.commands) == len(commands) >= 106
-        for spec in commands:
-            fields = [f["name"] for f in spec["arguments"]]
-            assert len(fields) == len(set(fields)), (spec["command"], fields)
-            assert spec["available"] == (os.name == "nt" or spec["linux_headless"])
+        self.commands = receipt_schema.catalog(commands)
         for name, flag in [("tags read", "--versioned-preview"), ("tags clear", "--clear-all"),
                            ("online preview", "--source-version"), ("batch preview", "--max-bytes"),
                            ("lyrics export", "--overwrite"), ("scan", "--no-use-preferences")]:
@@ -39,21 +36,9 @@ class Release(audit["Probe"]):
     def call(self, command, *args, payload=None):
         self.calls += 1
         reply = super().call(command, *args, payload=payload)
-        data = reply.get("data")
-        if command in self.commands and data is not None:
-            spec = self.commands[command]["result"]
-            if spec["data_type"] == "object":
-                assert isinstance(data, dict), command
-                missing = set(spec.get("fields", [])) - data.keys()
-                assert not missing, (command, missing, list(data))
-                if "summary" in data:
-                    assert not set(spec["summary_fields"]) - data["summary"].keys(), (command, data["summary"])
-            else:
-                assert isinstance(data, list), command
-                for row in data:
-                    if not row.get("error"):
-                        assert not set(spec.get("item_fields", [])) - row.keys(), (command, row)
-            self.checked.add(command)
+        if self.commands and command != "schema":
+            name = command.split(maxsplit=2)[2] if command.startswith("--task ") else command
+            receipt_schema.validate(self.commands[name], reply, self.checked)
         return reply
 
     def expect(self, exit_code, command, *args, payload=None):
@@ -196,6 +181,80 @@ class Release(audit["Probe"]):
         failed = self.expect(3, "tags set", one, two, self.root / "missing.wav", "--set", "TITLE=once")
         self.counts(failed, written=1, unchanged=1, failed=1)
 
+    def command_contracts(self):
+        track = self.sample("額外/張三 - 音樂")
+        old = track.read_bytes()
+        listing = self.data("text encodings")
+        assert listing["encodings"] and listing["presets"]
+        converted = self.data("text redecode", "--text", "Ã©", "--from-encoding", "latin1", "--to-encoding", "utf-8")
+        assert converted["text"] == "é"
+        parsed = self.data("tags from-filename", track, "--pattern", "{artist} - {title}")
+        assert parsed[0]["updates"] == {"ARTIST": ["張三"], "TITLE": ["音樂"]}
+        by_regex = self.data("tags from-filename", track, "--pattern", r"^(.+) - (.+)$", "--regex",
+                             payload={"groups": {"1": "ARTIST", "2": "TITLE"}})
+        assert by_regex[0]["updates"] == parsed[0]["updates"]
+        saved = self.data("tags apply", payload={"items": by_regex})
+        assert self.read(track) == parsed[0]["updates"]
+        moved = self.data("rename transform", track, "--operation", "simplified")
+        assert Path(moved[0]["to"]).stem == "张三 - 音乐", moved
+        done = self.data("rename apply", payload={"items": moved})
+        assert self.read(moved[0]["to"]) == parsed[0]["updates"]
+        self.data("batch undo", done["operation_id"])
+        self.data("batch undo", saved["operation_id"])
+        assert track.read_bytes() == old
+        text = "[00:00.00]First\n[00:01.00]Middle\n[00:02.00]Last"
+        replace = self.data("lyrics replace-lines", payload={
+            "target": text, "source": text.replace("First", "A").replace("Middle", "B").replace("Last", "C"),
+            "selected_indices": [0, 2]})
+        assert replace["replaced_count"] == 2 and "Middle" in replace["text"] and "]C" in replace["text"]
+        chosen = {"provider": "itunes", "id": "sample", "title": "Source", "artists": ["Test"],
+                  "lyrics": "[00:00.00]One", "translated_lyrics": "[00:00.00]Two"}
+        merge = self.data("online compose", payload={"selected": [chosen], "providers": ["itunes"], "include_cover": False,
+                          "lyric_translation_mode": "translation", "lyric_cleanup": {"remove_timestamps": True},
+                          "existing": {"ARTIST": ["Local"]}, "expand_selected": True})
+        assert "ARTIST" not in merge["updates"] and merge["updates"]["LYRICS"][0].strip() == "Two"
+        assert merge["field_sources"]["LYRICS"]["id"] == chosen["id"]
+        assert not self.data("settings get")["lastfm_key_configured"]
+        # Absent credentials must produce per-provider diagnostics, even offline.
+        for cmd, subject in [("online search", "test"), ("cover search", "test"), ("match preview", track)]:
+            response = self.call(cmd, subject, "--provider", "lastfm")
+            assert response.get("data", {}).get("errors"), (cmd, response)
+            assert response["data"]["errors"][0]["provider"] == "lastfm", response
+            assert response["exit"] in (1, 3), response
+        assert track.read_bytes() == old
+
+    def history_changes(self):
+        old_state = self.state
+        self.state = self.root / "history-upgrade"
+        self.state.mkdir()
+        try:
+            path = self.sample("historical")
+            self.save(path, TITLE="First", COMMENT="remove", ARTIST="Artist", ALBUM="Album")
+            source = path.read_bytes()
+            # Simulate the previous local schema without post-save values.
+            with self.db() as db:
+                db.execute("ALTER TABLE history DROP COLUMN tag_changes")
+                db.execute("PRAGMA user_version=3")
+                db.commit()
+            before, = self.data("tags history", path)
+            assert before["tag_changes"] is None and before["backup_status"] == "verified"
+            second = self.data("tags set", path, "--set", "TITLE=Second", "--untag", "COMMENT")
+            middle = path.read_bytes()
+            third = self.save(path, TITLE="Third")
+            newest, earlier, original = self.data("tags history", path)
+            assert newest["tags"]["TITLE"] == ["Second"] and newest["tag_changes"] == {"TITLE": ["Third"]}
+            assert earlier["tags"]["TITLE"] == ["First"] and earlier["tags"]["COMMENT"] == ["remove"]
+            assert earlier["tag_changes"] == {"TITLE": ["Second"], "COMMENT": None}
+            assert "ARTIST" not in earlier["tag_changes"] and original["tag_changes"] is None
+            assert Path(earlier["backup"]).read_bytes() == source and Path(newest["backup"]).read_bytes() == middle
+            self.data("batch undo", third["operation_id"])
+            assert path.read_bytes() == middle and self.data("tags history", path)[0]["tag_changes"] == earlier["tag_changes"]
+            self.data("batch undo", second["operation_id"])
+            assert path.read_bytes() == source and self.data("tags history", path)[0]["can_undo"]
+            assert self.read(path)["COMMENT"] == ["remove"]
+        finally:
+            self.state = old_state
+
     def recovery(self):
         from itertools import product
         for size in (2, 3):
@@ -293,6 +352,34 @@ class Release(audit["Probe"]):
         assert self.read(path)["TITLE"] == ["first"]
         self.settings(history_limit=20)
 
+    def task_lifetime(self):
+        parent = self.state / "cache" / "cli-tasks"
+        # Create actual cross-process tasks, age only their marker times.
+        closed, stopped, active, recent, extra = [self.data("task begin")["task_id"] for _ in range(5)]
+        for task in (closed, recent, extra):
+            assert self.data("task end", task)["state"] == "closed"
+        assert self.data("task cancel", stopped)["state"] == "stopped"
+        import time
+        old = time.time() - 8 * 86400
+        for task, marker in ((closed, "closed"), (stopped, "stopped"), (extra, "closed")):
+            os.utime(parent / task / marker, times=(old, old))
+        os.utime(parent / active, times=(old, old))
+        private = parent / extra / "user.txt"
+        private.write_text("keep", encoding="utf-8")
+        live = self.data("task begin")["task_id"]
+        for task in (active, live):
+            assert self.data("task status", task)["state"] == "active"
+        for task in (extra, recent):
+            assert self.data("task status", task)["state"] == "closed"
+        assert private.read_text(encoding="utf-8") == "keep"
+        for task in (closed, stopped):
+            assert not (parent / task).exists()
+            assert self.expect(4, "task status", task)["error"]["code"] == "task_unknown"
+            blocked = self.expect(4, "--task " + task + " lyrics export", "late.lrc", "--text", "late")
+            assert blocked["error"]["code"] == "task_unknown" and not (self.root / "late.lrc").exists()
+        for task in (active, live):
+            self.data("task end", task)
+
     def file_identity(self):
         path = self.sample("links")
         link = path.with_name("alias.wav")
@@ -322,11 +409,16 @@ class Release(audit["Probe"]):
         batch = receipt["operation_id"]
         backup = self.data("tags history", path)[0]["backup"]
         assert get(path) == get(backup) == b"original"
+        # Writing an NTFS stream also advances the unnamed file's mtime.
+        # Restore the precise timestamp so the stream is the only difference.
+        stamp = path.stat()
         put(path, b"external")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         assert self.data("batch check", batch)["blocked"] == 1
         self.expect(1, "batch undo", batch)
         assert get(path) == b"external" and self.read(path)["TITLE"] == ["stream"]
         put(path, b"original")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         self.data("batch undo", batch)
         assert get(path) == b"original" and not self.read(path)
 
@@ -358,13 +450,25 @@ class Release(audit["Probe"]):
         self.save(path, LYRICS="ready")
         assert (dest / "stream.lrc").read_text("utf-8-sig") == "ready"
         self.settings(lyrics_directory="", save_sidecar_lyrics=False)
-        if sys.platform == "linux" and Path("/dev/shm").is_dir() and path.stat().st_dev != Path("/dev/shm").stat().st_dev:
-            with tempfile.TemporaryDirectory(dir="/dev/shm") as other:
-                rows = self.data("organize preview", path, "--destination", other, "--pattern", "volume/{filename}")
+        # Try a different real volume without writing next to the executable.
+        other_root = Path("/dev/shm") if sys.platform == "linux" else Path.cwd()
+        if other_root.is_dir() and other_root.stat().st_dev != path.stat().st_dev:
+            with tempfile.TemporaryDirectory(dir=other_root, prefix="riffden-volume-") as other:
+                side = path.with_suffix(".lrc")
+                side.write_bytes(b"lyric contents")
+                put(side, b"lyric metadata")
+                contents = path.read_bytes()
+                rows = self.data("organize preview", path, "--destination", other, "--pattern", "volume/{filename}", "--include-sidecars")
                 moved = self.data("organize apply", payload={"items": rows})
-                assert not moved["succeeded"][0]["undo_supported"] and not path.exists()
-                assert get(rows[0]["to"]) == b"original"
-                print("PASS cross-device user xattr", flush=True)
+                assert not moved["succeeded"][0]["undo_supported"] and not path.exists() and not side.exists()
+                target = Path(rows[0]["to"])
+                assert get(target) == b"original" and target.read_bytes() == contents
+                assert target.with_suffix(".lrc").read_bytes() == b"lyric contents"
+                assert get(target.with_suffix(".lrc")) == b"lyric metadata"
+                assert not self.data("files pending")
+                print("PASS cross-device audio + lyric contents and named streams / xattrs", flush=True)
+        else:
+            print("SKIP cross-device test (temporary and working directories on same volume)", flush=True)
 
     def moves(self, tak):
         track = self.sample("moves/Alpha")
@@ -670,6 +774,11 @@ class Release(audit["Probe"]):
                                 "lyric_cleanup": {"remove_timestamps": True}},
         )
         basic = {"candidate": candidate}
+        spec = self.commands["online preview"]
+        assert {"when": {"present": ["path"]}, "required": ["source_version"]} in spec["requirements"]
+        for extra in ({"path": str(track)}, {"path": str(track), "source_version": ""}, {"source_version": "unused"}):
+            failure = self.blocked("online preview", payload={**basic, **extra})
+            assert failure["error"]["code"] in {"argument", "stale_preview", "invalid_argument"}, failure
         assert self.data("online preview", payload=basic)["updates"] == {"LYRICS": ["source / translation"]}
         override = self.data("online preview", payload={**basic, "lyric_translation_mode": "original"})
         assert override["updates"] == {"LYRICS": ["source"]}
@@ -884,6 +993,10 @@ class Release(audit["Probe"]):
             args = [mp3, "--set", "TITLE=Changed", "--mp3-layers", scope, "--id3v2-version", "4"]
             plan = self.data("tags preview", *args)
             assert plan["items"][0]["warnings"]
+            conflicts = plan["items"][0]["layer_conflicts"]
+            assert {row["family"] for row in conflicts if row["field"] == "TITLE"} == {"ID3v1", "APEv2"}, conflicts
+            actual = self.data("tags read", mp3)["tag_layers"]
+            assert actual["ID3v2"]["TITLE"] == ["Primary"] and actual["APEv2"]["TITLE"] == ["Alternate"]
             result = self.data("tags set", *args, "--preview-id", plan["preview_id"])
             self.counts(result, written=1)
             current = mp3.read_bytes()
@@ -899,6 +1012,14 @@ class Release(audit["Probe"]):
                 assert current.endswith(audio) and b"APETAGEX" not in current
             self.data("batch undo", result["operation_id"])
             assert mp3.read_bytes() == initial
+        for has_track in (False, True):
+            tail = v1 if not has_track else v1[:125] + b"\0\x07\xff"
+            mp3.write_bytes(beginning + audio + tail)
+            new_comment = "x" * (28 if has_track else 30)
+            self.save(mp3, COMMENT=new_comment)
+            current = mp3.read_bytes()
+            assert current[-128:-31] == tail[:97] and current[-31:-1].startswith(new_comment.encode())
+            assert current[-1:] == tail[-1:] and (not has_track or current[-3:] == tail[-3:])
         mp3.write_bytes(beginning + audio)
         self.save(mp3, TITLE="no legacy")
         assert mp3.read_bytes().endswith(audio)
@@ -911,7 +1032,7 @@ def main(executable, tak, mp3):
         os.environ["RIFFDEN_CREDENTIAL_DIR"] = str(folder / "private")
         test = Release(executable, folder)
         suites = [
-            (test.output_contract, ()), (test.recovery, ()), (test.file_identity, ()),
+            (test.output_contract, ()), (test.command_contracts, ()), (test.history_changes, ()), (test.recovery, ()), (test.task_lifetime, ()), (test.file_identity, ()),
             (test.moves, (tak,)), (test.preferences, (tak,)), (test.reviewed, ()),
             (test.lyrics, ()), (test.pictures, ()), (test.layers, (tak, mp3)),
         ]
@@ -919,6 +1040,7 @@ def main(executable, tak, mp3):
             before = test.calls
             suite(*args)
             print(f"PASS {suite.__name__}: {test.calls - before} invocations", flush=True)
+        receipt_schema.report(test.checked)
         print(f"PASS {sys.platform}: {test.calls} invocations, {len(test.checked)} command result contracts", flush=True)
 
 

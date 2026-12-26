@@ -153,7 +153,7 @@ public sealed partial class MainWindow : Window
         await ViewModel.RestoreAgentDraftAsync();
     }
 
-    private async Task<bool> ConfirmDiscardAsync()
+    private async Task<bool> ConfirmDiscardAsync(bool deferDiscard = false)
     {
         var message = new TextBlock { Text = L10n.T("当前编辑尚未保存。可先保存，或丢弃修改后继续。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 440 };
         var dialog = new ContentDialog
@@ -172,7 +172,7 @@ public sealed partial class MainWindow : Window
             await ViewModel.SaveAsync();
             return !ViewModel.HasError && !ViewModel.IsDirty;
         }
-        if (result == ContentDialogResult.Secondary) await ViewModel.SelectAsync(ViewModel.Selection.ToArray());
+        if (result == ContentDialogResult.Secondary && !deferDiscard) await ViewModel.SelectAsync(ViewModel.Selection.ToArray());
         return result != ContentDialogResult.None;
     }
 
@@ -301,9 +301,11 @@ public sealed partial class MainWindow : Window
     private async void OnRecycleItems(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.HasSelection) { ViewModel.Error = L10n.T("请先选择音乐文件。"); return; }
-        if (ViewModel.IsDirty && !await ConfirmDiscardAsync()) return;
         string message = string.Format(L10n.T("将把所选 {0} 个音频文件移到 Windows 回收站。不会移动旁挂歌词、图片或程序备份。仅支持本机固定磁盘上的普通文件；无法回收时不会永久删除。"), ViewModel.Selection.Count);
         if (!await ConfirmAsync("移到回收站", message, "移到回收站")) return;
+        // Do not discard or reload a draft until the user has confirmed the
+        // operation. Keep the revision the user actually selected if they discard.
+        if (ViewModel.IsDirty && !await ConfirmDiscardAsync(deferDiscard: true)) return;
         await ViewModel.RecycleSelectionAsync(); RestoreSelection();
     }
     private async void OnRemoveTags(object sender, RoutedEventArgs e)
@@ -603,13 +605,18 @@ public sealed partial class MainWindow : Window
     {
         await ViewModel.LoadHistoryAsync();
         if (ViewModel.HasError) return;
-        var list = new ListView { ItemsSource = ViewModel.History, DisplayMemberPath = "Display", Height = 190 };
-        var difference = new TextBlock { MaxWidth = 650, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        var content = new StackPanel { Spacing = 12, MinWidth = 320 };
+        var list = new ListView { ItemsSource = ViewModel.History, ItemTemplate = (DataTemplate)Root.Resources["HistoryRow"], Height = 196 };
+        var table = new StackPanel { Width = 1001 };
+        table.Children.Add((UIElement)((DataTemplate)Root.Resources["HistoryHeader"]).LoadContent());
+        table.Children.Add(list);
+        var difference = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var content = new StackPanel { Spacing = 12 };
         content.Children.Add(new TextBlock { Text = L10n.T("只将历史记录中实际存在的字段填回编辑区。撤销保存会从备份恢复整个文件。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 560 });
-        content.Children.Add(list);
-        content.Children.Add(new ScrollViewer { MaxHeight = 210, Content = difference });
-        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("标签历史"), Content = content, PrimaryButtonText = L10n.T("填入所选历史"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
+        content.Children.Add(new ScrollViewer { Content = table, HorizontalScrollMode = ScrollMode.Enabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        content.Children.Add(difference);
+        var body = new ScrollViewer { Content = content };
+        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("标签历史"), Content = body, PrimaryButtonText = L10n.T("填入所选历史"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
         list.SelectionChanged += (_, _) =>
         {
             if (list.SelectedItem is not HistoryItem item || ViewModel.Selection.FirstOrDefault() is not AudioSummary current)
@@ -619,18 +626,28 @@ public sealed partial class MainWindow : Window
                 return;
             }
             dialog.IsPrimaryButtonEnabled = true;
-            string[] keys = ViewModel.Fields.Select(field => field.Key).Append("LYRICS").Concat(item.Tags.Keys)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var lines = keys.Where(key => !((item.Tags.GetValueOrDefault(key) ?? []).SequenceEqual(current.Tags.GetValueOrDefault(key) ?? [])))
-                .Select(key => (Key: key, Previous: item.Tag(key), Current: key switch { "ARTIST" => current.Artist, "ALBUMARTIST" => current.AlbumArtist, _ => current.Tag(key) }))
+            var lines = item.Differences(current)
                 .Select(field => L10n.F("{0}：{1} → {2}", ViewModel.Fields.FirstOrDefault(f => f.Key == field.Key)?.Label ?? field.Key,
-                    string.IsNullOrEmpty(field.Previous) ? L10n.T("空") : field.Previous,
-                    string.IsNullOrEmpty(field.Current) ? L10n.T("空") : field.Current)).ToArray();
+                    string.IsNullOrEmpty(field.Before) ? L10n.T("空") : field.Before,
+                    string.IsNullOrEmpty(field.After) ? L10n.T("空") : field.After)).ToArray();
             var identity = L10n.F("记录 #{0} · 年份 {1} · 音轨 {2} · 碟号 {3}", item.Id, item.Tag("DATE"), item.Tag("TRACKNUMBER"), item.Tag("DISCNUMBER"));
             if (item.Backup is not null) identity += Environment.NewLine + L10n.F("备份文件：{0}", item.Backup);
-            difference.Text = identity + Environment.NewLine + (lines.Length == 0 ? L10n.T("与当前标签相同") : string.Join(Environment.NewLine, lines));
+            identity += Environment.NewLine + item.Display;
+            string comparison = item.TagChanges is null ? L10n.T("缺少当次保存结果，以下对比历史与当前载入值。") : L10n.T("本次保存前 → 保存后");
+            difference.Text = identity + Environment.NewLine + comparison + Environment.NewLine
+                + (lines.Length == 0 ? L10n.T("文字标签没有差异") : string.Join(Environment.NewLine, lines));
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && list.SelectedItem is HistoryItem item) { ViewModel.ApplyHistory(item); EditorScroll.ChangeView(null, 0, null); }
+        if (ViewModel.History.Count > 0) list.SelectedIndex = 0;
+        var release = ConfigureScrollableDialogLayout(dialog, body, 1100);
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && list.SelectedItem is HistoryItem item)
+            {
+                ViewModel.ApplyHistory(item);
+                EditorScroll.ChangeView(null, 0, null);
+            }
+        }
+        finally { release(); }
     }
 
     private async void OnOpenSearch(object sender, RoutedEventArgs e) => await ShowSearchSurfaceAsync((sender as FrameworkElement)?.Tag as string);

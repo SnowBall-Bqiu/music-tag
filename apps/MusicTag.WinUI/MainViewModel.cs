@@ -1043,7 +1043,7 @@ public sealed partial class MainViewModel : ObservableObject
             _library.OrderBy(file =>
             {
                 var (kind, number, total) = TrackOrder(key(file));
-                return (kind, _descending ? -number : number, total);
+                return (kind, _descending ? -number : number, _descending ? -total : total);
             });
         var sorted = _sortKey switch
         {

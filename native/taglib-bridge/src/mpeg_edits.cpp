@@ -5,7 +5,9 @@
 #include <id3v2tag.h>
 #include <id3v2frame.h>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace TagLib;
@@ -17,7 +19,10 @@ using namespace TagLib;
 void patchFrames(ID3v2::Tag &tag, const PropertyMap &properties, const StringList &changed) {
   if(changed.isEmpty()) return;
   StringList rewrite = changed;
-  const auto frames = tag.frameList();
+  // The owning TagLib FrameList uses copy-on-write and autoDelete. Copying
+  // that list before mutating the tag can delete frames we already moved.
+  const auto &original = tag.frameList();
+  const std::vector<ID3v2::Frame *> frames(original.begin(), original.end());
   for(auto *frame : frames) {
     tag.removeFrame(frame, false);
     ID3v2::Tag isolated;
@@ -41,7 +46,8 @@ void patchFrames(ID3v2::Tag &tag, const PropertyMap &properties, const StringLis
   ID3v2::Tag additions;
   if(!additions.setProperties(updates).isEmpty())
     throw std::runtime_error("Cannot encode selected ID3v2 fields");
-  const auto added = additions.frameList();
+  const auto &generated = additions.frameList();
+  const std::vector<ID3v2::Frame *> added(generated.begin(), generated.end());
   for(auto *frame : added) {
     additions.removeFrame(frame, false);
     tag.addFrame(frame);
@@ -57,9 +63,25 @@ bool patchApe(APE::Tag &tag, const PropertyMap &properties, const StringList &ch
     else ape.erase(key);
     dirty = true;
   }
-  if(dirty && !tag.setProperties(ape).isEmpty())
+  if(!dirty) return false;
+  const auto previous = tag.itemListMap();
+  if(!tag.setProperties(ape).isEmpty())
     throw std::runtime_error("Cannot synchronize the selected APEv2 fields");
-  return dirty;
+  // APE keys are case-insensitive. TagLib normalizes updated keys to
+  // uppercase. Retain the spelling and attributes seen by other players.
+  for(const auto &[key, prior] : previous) {
+    if(prior.type() != APE::Item::Text) continue;
+    const bool present = tag.itemListMap().contains(key);
+    const auto item = tag.itemListMap().value(key);
+    if(prior.isReadOnly() && (!present || prior.values() != item.values()))
+      throw std::runtime_error("Cannot synchronize a read-only APEv2 item");
+    if(present && item.key() != prior.key()) {
+      auto copy = prior;
+      copy.setValues(item.values());
+      tag.setItem(key, copy);
+    }
+  }
+  return true;
 }
 
 // Preserve the original bytes of fields not edited by the user. Re-rendering
@@ -75,8 +97,15 @@ ByteVector patchLegacy(MPEG::File &file, const PropertyMap &properties, const St
   auto *legacy = file.ID3v1Tag();
   const auto old = legacy->properties();
   const bool track = raw[125] == 0 && raw[126] != 0;
-  legacy->setProperties(properties);
+  auto desired = old;
+  for(const auto &key : changed) {
+    if(!old.contains(key)) continue;
+    if(properties.contains(key)) desired.replace(key, properties.value(key));
+    else desired.erase(key);
+  }
+  legacy->setProperties(desired);
   const auto rendered = legacy->render();
+  if(rendered.size() != 128) throw std::runtime_error("Invalid rendered ID3v1 suffix");
   const auto updated = legacy->properties();
   bool dirty = false;
   const auto patch = [&](const String &key, unsigned int begin, unsigned int count) {
@@ -90,7 +119,15 @@ ByteVector patchLegacy(MPEG::File &file, const PropertyMap &properties, const St
           return;
       }
     }
-    for(unsigned int i = begin; i < begin + count; ++i) raw[i] = rendered[i];
+    if(key == "COMMENT") {
+      // TagLib renders a v1.1 comment in 28 bytes even for a v1.0 file.
+      // Its final two bytes must not truncate a v1.0 comment or create a track.
+      const auto bytes = values.isEmpty() ? std::string() : values.front().to8Bit(false);
+      for(unsigned int i = 0; i < count; ++i) raw[begin+i] = i < bytes.size() ? bytes[i] : 0;
+    }
+    else {
+      for(unsigned int i = begin; i < begin + count; ++i) raw[i] = rendered[i];
+    }
     dirty = true;
   };
   patch("TITLE", 3, 30);

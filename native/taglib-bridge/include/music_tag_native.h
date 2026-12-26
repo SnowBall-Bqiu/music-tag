@@ -50,6 +50,9 @@ MT_API const char *mt_format(const mt_file *file);
 /* Optional ABI 1 getters for tag families present on disk. */
 MT_API size_t mt_tag_format_count(const mt_file *file);
 MT_API const char *mt_tag_format(const mt_file *file, size_t index);
+/* Select exported read-only text values. 0 = preferred, 1 = ID3v2, 2 = APE,
+   3 = ID3v1. Invalidates prior property string pointers for this handle only. */
+MT_API int mt_select_property_layer(mt_file *file, uint32_t layer);
 MT_API size_t mt_property_count(const mt_file *file);
 MT_API const char *mt_property_key(const mt_file *file, size_t index);
 MT_API size_t mt_property_value_count(const mt_file *file, size_t index);

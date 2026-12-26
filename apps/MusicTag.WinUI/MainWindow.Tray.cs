@@ -59,8 +59,17 @@ public sealed partial class MainWindow
 
     private void RestoreFromTray()
     {
-        _appWindow.Show();
-        if (_appWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
+        // Opening files also activates an already-visible window. Restoring it
+        // unconditionally would undo the maximized state saved on shutdown.
+        bool wasMaximized = _appWindow.Presenter is OverlappedPresenter current &&
+            (current.State == OverlappedPresenterState.Maximized ||
+             current.State == OverlappedPresenterState.Minimized && ViewModel.WindowPlacement?.Maximized == true);
+        if (!IsWindowVisible(_trayWindow)) _appWindow.Show();
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            if (wasMaximized && presenter.State != OverlappedPresenterState.Maximized) presenter.Maximize();
+            else if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        }
         Activate();
         SetForegroundWindow(_trayWindow);
         SetTrayVisible(ViewModel.AlwaysShowTrayIcon);

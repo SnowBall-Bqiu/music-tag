@@ -34,7 +34,12 @@ public sealed partial class MainWindow
 
     private void RestoreWindowPlacement()
     {
-        if (ViewModel.WindowPlacement is { HasRestorableSize: true } saved)
+        // Also fit the first launch on displays smaller than the default size.
+        var saved = ViewModel.WindowPlacement is { HasRestorableSize: true } stored
+            ? stored
+            : new DesktopWindowPlacement(_appWindow.Position.X, _appWindow.Position.Y,
+                _appWindow.Size.Width, _appWindow.Size.Height, false);
+        if (saved.HasRestorableSize)
         {
             var rect = new RectInt32(saved.X, saved.Y, saved.Width, saved.Height);
             var area = DisplayArea.GetFromRect(rect, DisplayAreaFallback.Primary).WorkArea;

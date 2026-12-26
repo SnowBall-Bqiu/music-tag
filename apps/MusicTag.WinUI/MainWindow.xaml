@@ -28,6 +28,50 @@
                     <ComboBox Grid.Row="1" Grid.Column="1" SelectedIndex="{x:Bind Mode, Mode=TwoWay}" HorizontalAlignment="Stretch" Padding="6,4"><ComboBoxItem local:L10n.Content="保留"/><ComboBoxItem local:L10n.Content="写入"/><ComboBoxItem local:L10n.Content="清空"/></ComboBox>
                 </Grid>
             </DataTemplate>
+            <DataTemplate x:Key="HistoryHeader">
+                <Grid Margin="12,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="148"/>
+                        <ColumnDefinition Width="155"/>
+                        <ColumnDefinition Width="142"/>
+                        <ColumnDefinition Width="143"/>
+                        <ColumnDefinition Width="72"/>
+                        <ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="57"/>
+                        <ColumnDefinition Width="178"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" local:L10n.Text="记录时间" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="1" local:L10n.Text="标题" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="2" local:L10n.Text="艺术家" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="3" local:L10n.Text="专辑" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="4" local:L10n.Text="年份" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="5" local:L10n.Text="音轨" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="6" local:L10n.Text="碟号" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="7" local:L10n.Text="备份状态" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                </Grid>
+            </DataTemplate>
+            <DataTemplate x:Key="HistoryRow" x:DataType="local:HistoryItem">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="148"/>
+                        <ColumnDefinition Width="155"/>
+                        <ColumnDefinition Width="142"/>
+                        <ColumnDefinition Width="143"/>
+                        <ColumnDefinition Width="72"/>
+                        <ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="57"/>
+                        <ColumnDefinition Width="178"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{x:Bind DisplayTime}" ToolTipService.ToolTip="{x:Bind DisplayTime}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="1" Text="{x:Bind Tag('TITLE')}" ToolTipService.ToolTip="{x:Bind Tag('TITLE')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="2" Text="{x:Bind Tag('ARTIST')}" ToolTipService.ToolTip="{x:Bind Tag('ARTIST')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="3" Text="{x:Bind Tag('ALBUM')}" ToolTipService.ToolTip="{x:Bind Tag('ALBUM')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="4" Text="{x:Bind Tag('DATE')}" ToolTipService.ToolTip="{x:Bind Tag('DATE')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="5" Text="{x:Bind Tag('TRACKNUMBER')}" ToolTipService.ToolTip="{x:Bind Tag('TRACKNUMBER')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="6" Text="{x:Bind Tag('DISCNUMBER')}" ToolTipService.ToolTip="{x:Bind Tag('DISCNUMBER')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="7" Text="{x:Bind RestoreState}" ToolTipService.ToolTip="{x:Bind RestoreState}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                </Grid>
+            </DataTemplate>
         </Grid.Resources>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Grid Padding="24,20,24,12" ColumnSpacing="24">

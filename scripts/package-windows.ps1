@@ -24,7 +24,7 @@ function Add-RiffdenPackageFiles([string]$Directory) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in package: $($item.Name)" }
         $name = $item.FullName.Substring($base.Length + 1).Replace('\','/')
         if ($item.PSIsContainer) {
-            if ($item.Name -in 'cache','backups','logs','move-recovery','release-data','testfile') { throw "User directory in package: $name" }
+            if ($item.Name -in 'cache','backups','logs','move-recovery','release-data','testfile','credentials','tasks') { throw "User directory in package: $name" }
             Add-RiffdenPackageFiles $item.FullName
             continue
         }
@@ -40,6 +40,7 @@ function Add-RiffdenPackageFiles([string]$Directory) {
 }
 Add-RiffdenPackageFiles $base
 foreach ($required in 'music-tag-cli.exe','music_tag_native.dll','music_tag_core.dll','licenses/utfcpp/LICENSE',
+    'skills/riffden/SKILL.md','skills/riffden/references/usage.md','licenses/TagLib/COPYING.LGPL',
     'licenses/TagLib/COPYING.MPL','licenses/zlib/LICENSE','licenses/OpenCC/THIRD_PARTY_NOTICES.md','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.txt') {
     if (!$files.ContainsKey($required)) { throw "Missing release file $required" }
 }

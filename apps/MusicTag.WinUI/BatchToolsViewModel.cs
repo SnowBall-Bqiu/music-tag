@@ -78,7 +78,8 @@ public sealed partial class MainViewModel
         var paths = _selection.Select(f => f.Path).ToArray();
         if (paths.Length == 0) throw new InvalidOperationException("请先选择音乐文件。");
         EnsureKnownFileState(paths);
-        var result = await _core.ExecuteAsync<BatchResult>("recycle", new { paths });
+        var receipt = await _core.ExecuteAsync("recycle", new { paths, edit_revisions = _editRevisions });
+        var result = ReadAgentBatch("recycle", receipt);
         ReportBatch(result, "移到回收站");
         var succeeded = result.Succeeded.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (succeeded.Count > 0)
@@ -87,10 +88,14 @@ public sealed partial class MainViewModel
             _library.RemoveAll(f => succeeded.Contains(f.Path));
             var remaining = _selection.Where(f => !succeeded.Contains(f.Path)).ToArray();
             ApplyFilter();
-            if (result.Uncertain.Count == 0) await SelectAsync(remaining);
+            if (remaining.Length == 0 || result.Uncertain.Count == 0 && !IsDirty) await SelectAsync(remaining);
             else
             {
                 _selection = remaining.ToList();
+                foreach (string removed in succeeded) { _editRevisions.Remove(removed); _completedEdits.Remove(removed); }
+                SelectionInfo = _selection.Count == 1 ? _selection[0].Name + "\n" + _selection[0].Technical :
+                    L10n.F("已选择 {0} 首音乐 · 各文件不同的值将保留", _selection.Count);
+                OnPropertyChanged(nameof(MultiSelection));
                 OnPropertyChanged(nameof(HasSelection)); OnPropertyChanged(nameof(SingleSelection));
                 OnPropertyChanged(nameof(SelectionStatus)); OnPropertyChanged(nameof(IsEditorEnabled));
             }

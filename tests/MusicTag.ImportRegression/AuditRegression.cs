@@ -23,6 +23,7 @@ internal static class AuditRegression
         ("filter ten thousand rows using one collection reset per changed view", LargeLibrary),
         ("language changes translate templates but never data arguments", Languages),
         ("base64 and legacy array picture inputs yield identical bytes", PictureTransport),
+        ("viewed image cleanup is restricted to expired application files", ViewedCovers),
         ("the request ledger keeps old IDs across bucket collisions", RequestIds)
     ];
 
@@ -371,6 +372,41 @@ internal static class AuditRegression
         item.ArtistSeparator = " + ";
         Require(!item.Matches("artist", "First & Second") && item.Matches("artist", "First + Second"),
             "Connector did not invalidate search terms");
+    }
+
+    private static Task ViewedCovers()
+    {
+        var root = Directory.CreateTempSubdirectory("riffden-images-");
+        try
+        {
+            var now = DateTime.UtcNow;
+            string Create(string name, int age)
+            {
+                var path = Path.Combine(root.FullName, name);
+                File.WriteAllBytes(path, [1, 2, 3]);
+                File.SetLastWriteTimeUtc(path, now.AddDays(-age));
+                return path;
+            }
+            var expired = new[] { ".png", ".jpg", ".webp", ".bmp", ".gif" }
+                .Select(ext => Create($"cover-{Guid.NewGuid():N}{ext}", 3)).ToArray();
+            string recent = Create($"cover-{Guid.NewGuid():N}.png", 1);
+            string personal = Create("cover-front.jpg", 8);
+            string other = Create($"cover-{Guid.NewGuid():N}.txt", 9);
+            var nested = root.CreateSubdirectory("nested");
+            string hidden = Create(Path.Combine(nested.Name, $"cover-{Guid.NewGuid():N}.jpg"), 10);
+            string inUse = Create($"cover-{Guid.NewGuid():N}.png", 6);
+            using (var guard = new FileStream(inUse, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                ViewedCoverCache.Cleanup(root.FullName, now);
+                Require(!expired.Any(File.Exists) && File.Exists(recent) && File.Exists(personal) &&
+                    File.Exists(hidden) && File.Exists(other), "Image cleanup outside its scope");
+                if (OperatingSystem.IsWindows()) Require(File.Exists(inUse), "Deleted a cover still in use");
+            }
+            ViewedCoverCache.Cleanup(root.FullName, now);
+            Require(!File.Exists(inUse), "No retry after viewer release");
+        }
+        finally { root.Delete(true); }
+        return Task.CompletedTask;
     }
 
     private static async Task NumericOrder()

@@ -4,26 +4,44 @@
 
 [逐项修复和验收记录](docs/riffden-fixes-2026-12-27.md)覆盖本轮问题和原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。下方 11 月及更早记录保留当时的版本和测试结果。
 
-在独立的干净检出目录预取依赖，然后离线构建和验证。Python 脚本需要 Python 3.10 或更高版本。原生往返用例使用原生依赖源码里的夹具和仓库的合成 TAK。联网检查另行执行。
+请在干净检出目录运行下列 PowerShell 命令。Windows x64 需要项目所用的 Rust、.NET 10、VS C++ 工具链及 Python 3.10 以上版本。用仓库工作目录以外的 Python 环境安装独立解析器，避免改动已有环境。TagLib 测试素材解压到 `.build/deps`，所有写入都使用临时副本。
 
 ```powershell
 cargo fetch --locked
 dotnet restore apps/MusicTag.WinUI/MusicTag.WinUI.csproj -r win-x64 -p:Platform=x64 --locked-mode
 dotnet restore tests/MusicTag.ImportRegression/MusicTag.ImportRegression.csproj --locked-mode
+dotnet restore tests/MusicTag.InteropRegression/MusicTag.InteropRegression.csproj --locked-mode
 ./scripts/build-native.ps1
 python scripts/check-localization.py
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 ./scripts/test.ps1 -Offline
+./scripts/test-package-guards.ps1
 ./scripts/build.ps1 -SkipNative -Offline -PackageDirectory .build/package-win
-Expand-Archive .build/package-win.zip -DestinationPath '.build/解压 测试'
-$cli = '.build/解压 测试/music-tag-cli.exe'
+$package = '.build/解压 测试'
+Expand-Archive .build/package-win.zip -DestinationPath $package
+$cli = Join-Path $package 'music-tag-cli.exe'
+$native = '.build/deps/taglib-2.3.2/tests/data'
+$mp3 = Join-Path $native 'lame_cbr.mp3'
+$tak = 'crates/music-tag-taglib/tests/fixtures/synthetic.tak'
 python scripts/update-capabilities.py $cli --check
-python scripts/test-portable.py $cli crates/music-tag-taglib/tests/fixtures/synthetic.tak .build/deps/taglib-2.3.2/tests/data/lame_cbr.mp3
-./scripts/test-cli-desktop.ps1 -PackageDirectory '.build/解压 测试'
+python scripts/test-portable.py $cli $tak $mp3
+python scripts/test-protection.py $cli $tak $mp3
+python scripts/test-formats.py $cli $native $tak
+# 在独立 Python 环境中安装 mutagen==1.47.0 后执行
+python scripts/test-formats.py $cli $native $tak --independent
+python docs/riffden-audit-repro.py $cli --strict --during-write --fixtures $tak $mp3
+./scripts/test-interop.ps1 -PackageDirectory $package
+./scripts/test-desktop-timeout.ps1 -Cli $cli
+./scripts/test-cli-desktop.ps1 -PackageDirectory $package -Extended
 ./scripts/build-linux.ps1
 ```
 
-每次发布都选择新的空目录。桌面脚本只使用临时副本，需可用的 Windows 交互式会话。跨平台验证在同一套输入上检查实际发行包。工作区已有锁定版本的依赖缓存时，可以在预还原阶段复用该缓存。`-Offline` 测试仍需允许回环 HTTP，以便本地模拟来源、并发和取消。
+- 每次发布使用新的空目录。`-Offline` 的原生依赖需要已校验的源码归档，Rust 单元测试会使用本机回环 HTTP 服务器。真实本地四首 FLAC 的回归可加 `-TestFilesDirectory`，只对测试副本写入。仓库、容器及压缩包不含私人素材。
+- `test-protection.py` 需要允许在临时目录创建硬链接和本机互斥锁。在 Windows 上，若临时目录和工作目录位于不同 NTFS 卷，会额外核对真实跨卷移动及两份文件的备用数据流。Linux 在 `/dev/shm` 可用时验证跨文件系统的用户扩展属性。
+- 桌面脚本只操作自己创建的副本，需要交互式 Windows 会话。`-Extended` 会启动并重开测试软件，在测试窗口执行键盘与控件操作，导入一万首临时静音文件。`-Explorer` 会在资源管理器打开临时目录并选中测试文件。另加 `-Recycle` 会将一个本次新建的 WAV 移入系统回收站，按随机文件名、原始目录和大小确认后还原，要求回收站可用。它不会清空回收站。
+- 实网单独执行 `python scripts/test-live-metadata.py $cli`。它使用内置测试关键词、空的凭据目录、公开元数据和封面，不请求音频或歌词，不上传用户文件。请按返回的每个来源状态判读结果，脚本正常退出不代表所有服务均可达。
+- Windows 与 Linux 共同的离线验证还包括原始复现器、设置迁移、故障恢复和命令回执。Linux 容器内以普通用户运行解包后的 CLI。详见 [.github/workflows/verification.yml](.github/workflows/verification.yml) 及[本轮记录](docs/riffden-fixes-2026-12-27.md)。
 
 ## 2026-11-08 品牌更新
 
@@ -106,13 +124,13 @@ WinUI 自包含 Release 发布成功，输出在 `.build/publish-confirmed-fixes
 
 不传 `-TestFilesDirectory` 时不会自动读取用户的 `testfile`。不传 `-SkipUI` 时统一脚本还运行导入调用层及 Release UI 构建。本地 HTTP mock 仅使用 `127.0.0.1`；若沙箱禁止本机 TCP，需要允许本机回环连接才能完成该项，不能把权限阻止当成服务回归。
 
-## 未验证范围
+## 旧版记录中的未验证范围
 
 - 用户用物理 Esc 停止界面自动操作，并明确选择自行人工测试 UI。已观察到配置弹窗完整宽度和复核播放器封面、标签、歌词及播放状态；尚未完成自动端到端按钮/右键、seek、滚动、替换/撤销及关闭确认交互，不列为自动测试通过。
 - `live_search_details_and_artwork` 保持忽略；没有验证 MusicBrainz 等外部服务当前的可用性、503 或网络超时。
 - 没有对用户原音乐库写入、真实跨卷移动或执行回收站删除。当时的版本尚未支持 TAK，当前支持情况见[能力表](docs/capabilities.md)。
 
-## 人工界面检查入口
+## 旧版人工界面检查入口
 
 1. 启动 `dist/MusicTag/MusicTag.WinUI.exe`，生成批量匹配预览，分别用每曲“复核”和右键“播放器复核…”打开同一首歌。
 2. 检查完整封面、原值/待暂存标签及歌词；播放、暂停、拖动进度、双击歌词定位、音量与跟随滚动；缩窄或缩矮窗口后检查正文滚动与底部按钮。

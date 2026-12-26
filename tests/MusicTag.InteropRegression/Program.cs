@@ -251,6 +251,40 @@ Require(!vm.IsDirty && (await Read(first)).Pictures.Single().Data.SequenceEqual(
 Console.WriteLine($"one_mib_request={request.Length} image_bytes={images.Sum(p => p.Length) + images[2].Length} save_with_previews_ms={writeMs} reread_ms={readMs}");
 Stage("D05 U02 compact pictures, append to distinct originals, cancel and confirm replacement");
 
+// Validate what the XAML viewer hands to the OS, without hijacking or closing
+// any existing user application. The actual shell viewer is machine-specific.
+var viewer = Path.Combine(scratch, "view");
+var originalCover = (await Read(first)).Pictures.Single();
+string? handoff = null;
+await ViewedCoverCache.OpenAsync(viewer, core, originalCover, path =>
+{
+    Require(Path.GetExtension(path) == ".png" && File.ReadAllBytes(path).SequenceEqual(images[1]),
+        "Viewer received a thumbnail, changed bytes or wrong extension");
+    handoff = path;
+    return Task.FromResult(true);
+});
+Require(File.Exists(handoff), "Viewer's file removed too early");
+foreach (bool throws in new[] { false, true })
+{
+    string? rejected = null;
+    try
+    {
+        await ViewedCoverCache.OpenAsync(viewer, core, originalCover, path =>
+        {
+            rejected = path;
+            if (throws) throw new IOException("simulated launch failure");
+            return Task.FromResult(false);
+        });
+        throw new Exception("Failed launch was reported as success");
+    }
+    catch (Exception e) when (e is InvalidOperationException or IOException)
+    {
+        Require(rejected is not null && !File.Exists(rejected) && File.Exists(handoff), "Incorrect cleanup after launch failure");
+    }
+}
+Require(!Directory.EnumerateFiles(viewer).Except([handoff!]).Any(), "Unexpected viewer cache files");
+Stage("C12 M08 original picture handoff, false and throwing launchers clean up only their own file");
+
 var busyDirectory = Directory.CreateDirectory(Path.Combine(root, "queue")).FullName;
 for (int i = 0; i < 384; i++) Wav(busyDirectory, "row" + i);
 var arguments = new { paths = new[] { busyDirectory }, recursive = true };
