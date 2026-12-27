@@ -291,6 +291,37 @@ fn headless_tag_preview_and_apply_report_partial_results_on_audio_copies() {
         ]
     });
     fs::write(fixture.directory.join("updates.json"), args.to_string()).unwrap();
+    let incomplete = response(
+        fixture.output(&[
+            "--mode",
+            "headless",
+            "tags",
+            "apply",
+            "--input",
+            "updates.json",
+        ]),
+        4,
+    );
+    assert_eq!(incomplete["error"]["code"], "stale_preview");
+    assert_eq!(fs::read(&path).unwrap(), source);
+    // Disappearing after a valid preview must not prevent independent rows from saving.
+    let missing = fixture.directory.join("missing.wav");
+    fs::write(&missing, &source).unwrap();
+    let missing_plan = response(
+        fixture.output(&[
+            "--mode",
+            "headless",
+            "tags",
+            "from-filename",
+            "missing.wav",
+            "--pattern",
+            "{title}",
+        ]),
+        0,
+    );
+    let complete = json!({"items":[preview["data"][0],missing_plan["data"][0]]});
+    fs::write(fixture.directory.join("updates.json"), complete.to_string()).unwrap();
+    fs::remove_file(missing).unwrap();
     let applied = response(
         fixture.output(&[
             "--mode",
@@ -315,9 +346,11 @@ fn headless_tag_preview_and_apply_report_partial_results_on_audio_copies() {
             "--input",
             "updates.json",
         ]),
-        4,
+        1,
     );
-    assert_eq!(stale["error"]["code"], "stale_preview");
+    assert_eq!(stale["data"]["summary"]["failed"], 2);
+    assert_eq!(stale["data"]["failed"][0]["code"], "file_changed");
+    assert_eq!(stale["data"]["summary"]["written"], 0);
 
     let read = response(
         fixture.output(&["--mode", "headless", "tags", "read", filename]),

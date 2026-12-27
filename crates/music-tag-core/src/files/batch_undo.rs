@@ -72,6 +72,87 @@ fn undo_item(root: &Path, item: &BatchItem) -> Result<Value> {
     undo_expected(root, Path::new(&item.path), Some(history_id))
 }
 
+/// Verify only the batch the user selected. This is a snapshot of current
+/// conditions. Undo always repeats the checks with directory leases in place.
+pub(crate) fn check_batch(
+    root: &Path,
+    operation_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<Value> {
+    let batch = store::batch_items(root, operation_id)?;
+    let progress = crate::progress::Scope::new("batch_check", Some(batch.len()));
+    let mut items = Vec::new();
+    let (mut restored, mut verified, mut blocked) = (0, 0, 0);
+    for row in &batch {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let _item = progress.item(&row.path);
+        if row.restored {
+            restored += 1;
+            items.push(json!({"path":row.path,"status":"restored"}));
+            continue;
+        }
+        let result = (|| -> Result<()> {
+            if let Some(snapshot) = rename_snapshot(row)? {
+                let moves = snapshot
+                    .iter()
+                    .map(|file| (file.target.clone(), file.source.clone()))
+                    .collect::<Vec<_>>();
+                for (from, to) in &moves {
+                    ensure_no_pending_move(root, from)?;
+                    ensure_no_pending_move(root, to)?;
+                }
+                let (journal, _guards) = super::prepare_rename_journal(&moves)?;
+                super::verify_rename_undo(&journal.files, &snapshot)?;
+            } else {
+                let path = Path::new(&row.path);
+                ensure_no_pending_move(root, path)?;
+                let history = row
+                    .history_id
+                    .ok_or_else(|| Error::new("undo_unavailable", "缺少批次历史编号"))?;
+                let record = store::undo_record(root, &row.path, Some(history))?;
+                super::verify_record(root, path, &record)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                verified += 1;
+                items
+                    .push(json!({"path":row.path,"history_id":row.history_id,"status":"verified"}));
+            }
+            Err(e) => {
+                blocked += 1;
+                items.push(json!({"path":row.path,"history_id":row.history_id,"status":"blocked","code":e.code,"message":e.message}));
+            }
+        }
+    }
+    Ok(
+        json!({"operation_id":operation_id,"verified":verified,"restored":restored,"blocked":blocked,
+        "unvisited":batch.len()-items.len(),"items":items,"cancelled":cancelled.load(Ordering::Relaxed)}),
+    )
+}
+
+pub(crate) fn batch_targets(root: &Path, id: &str) -> Result<Value> {
+    let mut paths = Vec::new();
+    for row in store::batch_items(root, id)?
+        .into_iter()
+        .filter(|row| !row.restored)
+    {
+        if let Some(moves) = rename_snapshot(&row)? {
+            paths.extend(
+                moves
+                    .iter()
+                    .flat_map(|m| [display(&m.source), display(&m.target)]),
+            );
+        } else {
+            paths.push(row.path);
+        }
+    }
+    Ok(json!(paths))
+}
+
 pub(crate) fn undo_batch(root: &Path, operation_id: &str, cancelled: &AtomicBool) -> Result<Value> {
     let _writer = crate::writer::mutation_lease(root)?;
     let items = store::batch_items(root, operation_id)?;
@@ -120,7 +201,10 @@ pub(crate) fn undo_batch(root: &Path, operation_id: &str, cancelled: &AtomicBool
         "failed":failed,
         "uncertain":uncertain,
         "skipped":skipped,
-        "remaining":items.len()-handled,
+        "not_started":items[handled..].iter().map(|i|&i.path).collect::<Vec<_>>(),
+        "remaining":items.len()-handled+failed.len()+uncertain.len(),
+        "retryable":failed.len(),
+        "unvisited":items.len()-handled,
         "cancelled":cancelled.load(Ordering::Relaxed),
     }))
 }
@@ -132,6 +216,7 @@ mod tests {
     use std::fs;
 
     #[test]
+    #[ignore = "Requires the built native TagLib bridge"]
     fn batch_rename_undo_continues_when_another_data_dir_owns_one_album() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.build/batch-undo-lock-tests")
@@ -150,15 +235,12 @@ mod tests {
         let tracks = albums.each_ref().map(|album| album.join("original.wav"));
         let renamed = albums.each_ref().map(|album| album.join("renamed.wav"));
         for track in &tracks {
-            fs::write(track, b"fixture audio").unwrap();
+            crate::files::safety_regression_tests::test_wav(track);
         }
         let items: Vec<_> = tracks
             .iter()
             .zip(&renamed)
-            .map(|(from, to)| RenameItem {
-                from: display(from),
-                to: display(to),
-            })
+            .map(|(from, to)| RenameItem::fixture(from, to))
             .collect();
         let cancelled = AtomicBool::new(false);
         let applied = rename_apply(&root, &items, &cancelled).unwrap();

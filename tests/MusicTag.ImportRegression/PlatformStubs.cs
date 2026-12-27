@@ -1,5 +1,5 @@
 // These types isolate platform rendering only. Import/refresh/editor state comes
-// from linked production code; no real native core, GUI, or audio file is opened.
+// from linked production code. Only the interop suite loads the native core.
 namespace Microsoft.UI.Xaml.Media.Imaging
 {
     public sealed class BitmapImage
@@ -35,14 +35,4 @@ namespace MusicTag.WinUI
         public string ProgressText => "";
     }
 
-    public static class L10n
-    {
-        public static string T(string value) => value;
-        public static string F(string value, params object?[] args) => string.Format(value, args);
-        public static string Message(string value) => value;
-        public static string CoreError(string code, string value) => value;
-        public static string ExceptionMessage(Exception exception) => exception.Message;
-        public static string Key(string value) => value;
-        public static void SetLanguage(string language) { }
-    }
 }

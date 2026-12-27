@@ -110,8 +110,23 @@ public sealed partial class MainWindow
         content.Children.Add(table);
         var lyricMode = new ComboBox { Header = L10n.T("在线歌词形式"), MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, ItemTemplate = optionTemplate };
         foreach (string label in new[] { "原文", "译文", "原文与译文分行", "原文与译文同一行", "译文在前、原文在后", "译文错开到下一句前" }) lyricMode.Items.Add(L10n.T(label));
-        lyricMode.SelectedIndex = Math.Max(0, OnlineApplicationOptions.LyricModes.ToList().IndexOf(options.LyricTranslationMode));
-        lyricMode.SelectionChanged += (_, _) => { if (lyricMode.SelectedIndex >= 0) options.LyricTranslationMode = OnlineApplicationOptions.LyricModes[lyricMode.SelectedIndex]; };
+        lyricMode.Items.Add(L10n.T("使用全局歌词形式"));
+        lyricMode.SelectedIndex = options.InheritLyricMode ? OnlineApplicationOptions.LyricModes.Count : Math.Max(0, OnlineApplicationOptions.LyricModes.ToList().IndexOf(options.LyricTranslationMode));
+        lyricMode.SelectionChanged += (_, _) =>
+        {
+            if (lyricMode.SelectedIndex < 0) return;
+            bool inherit = lyricMode.SelectedIndex == OnlineApplicationOptions.LyricModes.Count;
+            options.LyricTranslationMode = inherit ? ViewModel.LyricTranslationMode : OnlineApplicationOptions.LyricModes[lyricMode.SelectedIndex];
+            options.InheritLyricMode = inherit;
+        };
+        if (!showNetwork)
+        {
+            var combine = WrappedOptionCheckBox(L10n.T("按字段优先级组合多个来源"));
+            combine.IsChecked = options.CombineSources;
+            combine.Checked += (_, _) => options.CombineSources = true;
+            combine.Unchecked += (_, _) => options.CombineSources = false;
+            content.Children.Add(combine);
+        }
         content.Children.Add(lyricMode);
         var cleanup = new StackPanel { Spacing = 4 };
         foreach (var (label, property) in new[]

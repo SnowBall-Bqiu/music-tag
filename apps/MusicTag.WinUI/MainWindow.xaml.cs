@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text.Json.Nodes;
+using System.Text.Json;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -25,6 +27,9 @@ public sealed partial class MainWindow : Window
         Title = Brand.WindowTitle;
         Root.DataContext = ViewModel;
         ViewModel.FilesUpdated += RestoreSelection;
+        ViewModel.ConfirmSavePlan = ConfirmPlanAsync;
+        ViewModel.ConfirmPictureRemoval = count => IsAgentActive ? Task.FromResult(true)
+            : ConfirmAsync("确认替换封面", L10n.F("本次将移除 {0} 张原图。继续保存吗？", count), "替换封面");
         ViewModel.PropertyChanged += OnSessionViewModelChanged;
         SystemBackdrop = new MicaBackdrop();
         var id = Win32Interop.GetWindowIdFromWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
@@ -43,6 +48,7 @@ public sealed partial class MainWindow : Window
         if (_loaded) return;
         _loaded = true;
         await ViewModel.InitializeAsync();
+        _ = Task.Run(CleanupViewedCovers);
         RestoreWindowPlacement();
         BuildFileColumns();
         BuildFilterFieldChoices();
@@ -80,7 +86,7 @@ public sealed partial class MainWindow : Window
         _appWindow.TitleBar.ButtonInactiveBackgroundColor = background;
     }
 
-    private static readonly string[] AudioExtensions = [".aac", ".aiff", ".aif", ".aifc", ".ape", ".dff", ".dsf", ".flac", ".mpc", ".mp3", ".mp4", ".m4a", ".ogg", ".opus", ".wav", ".wma", ".wv", ".tta", ".tak"];
+    private string[] AudioExtensions => ViewModel.AudioExtensions;
     private nint WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
     private Task<string[]> OpenPathsAsync(bool multiple, params string[] extensions) => NativePickers.OpenFilesAsync(WindowHandle, extensions, multiple);
     private Task<string?> PickFolderAsync() => NativePickers.PickFolderAsync(WindowHandle);
@@ -125,7 +131,7 @@ public sealed partial class MainWindow : Window
     private async void OnFileSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_restoringSelection || ViewModel.IsBusy || ViewModel.IsUpdatingFiles || _selectionChanging) return;
-        string[] requestedPaths = FileList.SelectedItems.Cast<AudioSummary>().Select(f => f.Path).ToArray();
+        var requestedPaths = FileList.SelectedItems.Cast<AudioSummary>().Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (ViewModel.IsDirty)
         {
             _selectionChanging = true;
@@ -139,7 +145,7 @@ public sealed partial class MainWindow : Window
             }
             _restoringSelection = true;
             FileList.SelectedItems.Clear();
-            foreach (var file in ViewModel.Files.Where(f => requestedPaths.Contains(f.Path, StringComparer.OrdinalIgnoreCase))) FileList.SelectedItems.Add(file);
+            foreach (var file in ViewModel.Files.Where(f => requestedPaths.Contains(f.Path))) FileList.SelectedItems.Add(file);
             _restoringSelection = false;
         }
         // Each selection owns a generation; a slower old read cannot overwrite a newer selection.
@@ -147,7 +153,7 @@ public sealed partial class MainWindow : Window
         await ViewModel.RestoreAgentDraftAsync();
     }
 
-    private async Task<bool> ConfirmDiscardAsync()
+    private async Task<bool> ConfirmDiscardAsync(bool deferDiscard = false)
     {
         var message = new TextBlock { Text = L10n.T("当前编辑尚未保存。可先保存，或丢弃修改后继续。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 440 };
         var dialog = new ContentDialog
@@ -160,16 +166,13 @@ public sealed partial class MainWindow : Window
             CloseButtonText = L10n.T("继续编辑"),
             DefaultButton = ContentDialogButton.Close
         };
-        dialog.PrimaryButtonClick += async (_, args) =>
-        {
-            var deferral = args.GetDeferral();
-            await ViewModel.SaveAsync();
-            args.Cancel = ViewModel.HasError || ViewModel.IsDirty;
-            if (args.Cancel) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
-            deferral.Complete();
-        };
         var result = await dialog.ShowAsync();
-        if (result == ContentDialogResult.Secondary) await ViewModel.SelectAsync(ViewModel.Selection.ToArray());
+        if (result == ContentDialogResult.Primary)
+        {
+            await ViewModel.SaveAsync();
+            return !ViewModel.HasError && !ViewModel.IsDirty;
+        }
+        if (result == ContentDialogResult.Secondary && !deferDiscard) await ViewModel.SelectAsync(ViewModel.Selection.ToArray());
         return result != ContentDialogResult.None;
     }
 
@@ -185,7 +188,7 @@ public sealed partial class MainWindow : Window
         FileList.SelectedItems.Clear();
         foreach (var selected in ViewModel.Selection)
         {
-            var item = ViewModel.Files.FirstOrDefault(f => f.Path.Equals(selected.Path, StringComparison.OrdinalIgnoreCase));
+            var item = ViewModel.VisibleFile(selected.Path);
             if (item is not null) FileList.SelectedItems.Add(item);
         }
         _restoringSelection = false;
@@ -242,6 +245,20 @@ public sealed partial class MainWindow : Window
         FilterFieldBox.SelectedValue = selected;
     }
 
+    private int _filterRevision;
+    private async void OnFilterInput(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e)
+    {
+        int revision = ++_filterRevision;
+        if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+        await Task.Delay(125);
+        if (revision == _filterRevision && !IsAgentActive) ViewModel.Filter = sender.Text;
+    }
+    private void OnFilterSubmit(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs e)
+    {
+        ++_filterRevision;
+        if (!IsAgentActive) ViewModel.Filter = sender.Text;
+    }
+
     private void OnFilterFieldChanged(object sender, SelectionChangedEventArgs e)
     {
         if (FilterFieldBox.SelectedItem is ComboBoxItem { Tag: string key }) ViewModel.FilterField = key;
@@ -254,7 +271,7 @@ public sealed partial class MainWindow : Window
         foreach (string value in field.ExistingValues)
         {
             var item = new MenuFlyoutItem { Text = value };
-            item.Click += (_, _) => { field.Value = value; field.Mode = 1; };
+            item.Click += (_, _) => { field.Choose(value); };
             menu.Items.Add(item);
         }
         menu.ShowAt(button);
@@ -284,15 +301,18 @@ public sealed partial class MainWindow : Window
     private async void OnRecycleItems(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.HasSelection) { ViewModel.Error = L10n.T("请先选择音乐文件。"); return; }
-        if (ViewModel.IsDirty && !await ConfirmDiscardAsync()) return;
         string message = string.Format(L10n.T("将把所选 {0} 个音频文件移到 Windows 回收站。不会移动旁挂歌词、图片或程序备份。仅支持本机固定磁盘上的普通文件；无法回收时不会永久删除。"), ViewModel.Selection.Count);
         if (!await ConfirmAsync("移到回收站", message, "移到回收站")) return;
+        // Do not discard or reload a draft until the user has confirmed the
+        // operation. Keep the revision the user actually selected if they discard.
+        if (ViewModel.IsDirty && !await ConfirmDiscardAsync(deferDiscard: true)) return;
         await ViewModel.RecycleSelectionAsync(); RestoreSelection();
     }
     private async void OnRemoveTags(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.HasSelection) { ViewModel.Error = "请先选择音乐文件。"; return; }
-        if (!await ConfirmAsync("移除所选文件全部标签", L10n.F("将删除 {0} 首音乐的标签与封面。", ViewModel.Selection.Count) + L10n.T(ViewModel.BackupEnabled ? "程序先创建文件备份。" : "当前已关闭文件备份。"), "移除标签")) return;
+        if (ViewModel.IsDirty && !await ConfirmAsync("编辑尚未保存", "移除成功后会放弃当前草稿。取消会保留编辑和文件。", "继续确认")) return;
+        if (!await ConfirmAsync("移除所选文件全部标签", L10n.F("将删除 {0} 首音乐的标签与封面。", ViewModel.Selection.Count) + L10n.T("外部歌词和封面文件保持不变。") + L10n.T(ViewModel.BackupEnabled ? "程序先创建文件备份。" : "当前已关闭文件备份。"), "移除标签")) return;
         await ViewModel.RemoveTagsAsync(); RestoreSelection();
     }
     private async void OnOpenDirectory(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
@@ -326,7 +346,11 @@ public sealed partial class MainWindow : Window
         await ViewModel.RunAsync("正在重命名文件…", async () =>
         {
             ViewModel.AgentEnsureKnownState([path]);
-            var receipt = await ViewModel.Core.ExecuteAsync("rename_apply", new { items = new[] { new { from = path, to = target } }, sidecars = ViewModel.RenameSidecars });
+            var items = await ViewModel.Core.ExecuteAsync<List<RenameItem>>("rename_preview",
+                new { path, target_name = System.IO.Path.GetFileName(target), sidecars = ViewModel.RenameSidecars });
+            if (items.Count != 1 || !items[0].CanApply)
+                throw new InvalidOperationException(items.FirstOrDefault()?.Error ?? L10n.T("预览已失效，请重新生成并核对后应用。"));
+            var receipt = await ViewModel.Core.ExecuteAsync("rename_apply", new { items, sidecars = ViewModel.RenameSidecars });
             await ViewModel.SyncAgentFilesAsync("rename_apply", receipt);
         });
         RestoreSelection();
@@ -341,7 +365,7 @@ public sealed partial class MainWindow : Window
     private async void OnCoverSelection(object sender, SelectionChangedEventArgs e) => await ViewModel.PreviewCoverAsync(CoverList.SelectedItem as Picture);
     private async void OnAddCover(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
     {
-        var file = (await OpenPathsAsync(false, ".jpg", ".jpeg", ".png", ".webp", ".bmp")).FirstOrDefault();
+        var file = (await OpenPathsAsync(false, ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")).FirstOrDefault();
         if (file is not null) await ViewModel.AddCoverAsync(file);
     });
     private async void OnImportAudioCovers(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
@@ -397,15 +421,15 @@ public sealed partial class MainWindow : Window
     {
         var picture = CoverList.SelectedItem as Picture ?? ViewModel.Pictures.FirstOrDefault();
         if (picture is null) throw new InvalidOperationException("没有可导出的封面。");
-        string extension = picture.MimeType switch { "image/png" => ".png", "image/webp" => ".webp", "image/bmp" => ".bmp", _ => ".jpg" };
+        string extension = picture.MimeType switch { "image/png" => ".png", "image/webp" => ".webp", "image/bmp" => ".bmp", "image/gif" => ".gif", "image/jpeg" => ".jpg", _ => throw new InvalidOperationException(L10n.T("封面图片格式不受支持")) };
         string? path = await SavePathAsync("cover", "封面图片", extension);
-        if (path is not null) await ViewModel.ExportCoverAsync(picture, path);
+        if (path is not null) await ViewModel.ExportCoverAsync(picture, path, overwrite: true);
     });
     private async void OnResizeCover(object sender, RoutedEventArgs e)
     {
         var picture = CoverList.SelectedItem as Picture ?? ViewModel.Pictures.FirstOrDefault();
         if (picture is null) { ViewModel.Error = "请先添加或选择一张封面。"; return; }
-        var size = new NumberBox { Header = L10n.T("最长边像素（保持比例）"), Minimum = 32, Maximum = 8192, Value = 1000, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
+        var size = new NumberBox { Header = L10n.T("最长边像素（保持比例）"), Minimum = 1, Maximum = 16384, Value = 1000, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
         var format = new ComboBox { Header = L10n.T("图片格式"), HorizontalAlignment = HorizontalAlignment.Stretch };
         format.Items.Add(L10n.T("自动")); format.Items.Add("JPEG"); format.Items.Add("PNG"); format.SelectedIndex = 0;
         var quality = new NumberBox { Header = L10n.T("JPEG 质量（1–100）"), Minimum = 1, Maximum = 100, Value = ViewModel.CoverWriteQuality, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
@@ -516,8 +540,7 @@ public sealed partial class MainWindow : Window
             preview.Focus(FocusState.Programmatic);
             preview.Select(selected.StartUtf16, selected.LengthUtf16);
             replaceOne.IsEnabled = true;
-            string suffix = search!.Truncated ? "+" : "";
-            message.Text = $"{current + 1} / {matches.Length}{suffix}";
+            message.Text = $"{selected.Index + 1} / {search!.Total}";
         }
         async Task<bool> RunDialogAsync(Func<Task> action)
         {
@@ -535,8 +558,11 @@ public sealed partial class MainWindow : Window
         async Task MoveAsync(int direction) => await RunDialogAsync(async () =>
         {
             await RefreshAsync();
-            int count = search!.Matches.Length;
-            current = count == 0 ? -1 : current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;
+            int count = search!.Total;
+            int index = current < 0 ? (direction > 0 ? 0 : count - 1) : (search.Matches[current].Index + direction + count) % count;
+            if (count > 0 && (index < search.StartIndex || index >= search.StartIndex + search.Matches.Length))
+                search = await ViewModel.FindLyricsAsync(preview.Text, find.Text, regex.IsChecked == true, matchCase.IsChecked == true, index / 10000 * 10000);
+            current = count == 0 ? -1 : index - search.StartIndex;
             ShowMatch();
         });
         previous.Click += async (_, _) => await MoveAsync(-1);
@@ -552,7 +578,12 @@ public sealed partial class MainWindow : Window
             int nextOffset = selected.StartUtf16 + selected.LengthUtf16 + ViewModel.Lyrics.Length - lengthBefore;
             search = null;
             await RefreshAsync();
-            current = Array.FindIndex(search!.Matches, match => match.StartUtf16 >= nextOffset);
+            while (true)
+            {
+                current = Array.FindIndex(search!.Matches, match => match.StartUtf16 >= nextOffset);
+                if (current >= 0 || search.NextIndex is not int nextIndex) break;
+                search = await ViewModel.FindLyricsAsync(preview.Text, find.Text, regex.IsChecked == true, matchCase.IsChecked == true, nextIndex);
+            }
             ShowMatch();
         });
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -574,13 +605,18 @@ public sealed partial class MainWindow : Window
     {
         await ViewModel.LoadHistoryAsync();
         if (ViewModel.HasError) return;
-        var list = new ListView { ItemsSource = ViewModel.History, DisplayMemberPath = "Display", Height = 190 };
-        var difference = new TextBlock { MaxWidth = 650, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        var content = new StackPanel { Spacing = 12, MinWidth = 520 };
+        var list = new ListView { ItemsSource = ViewModel.History, ItemTemplate = (DataTemplate)Root.Resources["HistoryRow"], Height = 196 };
+        var table = new StackPanel { Width = 1001 };
+        table.Children.Add((UIElement)((DataTemplate)Root.Resources["HistoryHeader"]).LoadContent());
+        table.Children.Add(list);
+        var difference = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var content = new StackPanel { Spacing = 12 };
         content.Children.Add(new TextBlock { Text = L10n.T("只将历史记录中实际存在的字段填回编辑区。撤销保存会从备份恢复整个文件。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 560 });
-        content.Children.Add(list);
-        content.Children.Add(new ScrollViewer { MaxHeight = 210, Content = difference });
-        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("标签历史"), Content = content, PrimaryButtonText = L10n.T("填入所选历史"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
+        content.Children.Add(new ScrollViewer { Content = table, HorizontalScrollMode = ScrollMode.Enabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        content.Children.Add(difference);
+        var body = new ScrollViewer { Content = content };
+        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("标签历史"), Content = body, PrimaryButtonText = L10n.T("填入所选历史"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
         list.SelectionChanged += (_, _) =>
         {
             if (list.SelectedItem is not HistoryItem item || ViewModel.Selection.FirstOrDefault() is not AudioSummary current)
@@ -590,16 +626,28 @@ public sealed partial class MainWindow : Window
                 return;
             }
             dialog.IsPrimaryButtonEnabled = true;
-            string[] keys = ViewModel.Fields.Select(field => field.Key).Append("LYRICS").Concat(item.Tags.Keys)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var lines = keys.Select(key => (Key: key, Previous: item.Tag(key), Current: current.Tag(key)))
-                .Where(field => field.Previous != field.Current)
+            var lines = item.Differences(current)
                 .Select(field => L10n.F("{0}：{1} → {2}", ViewModel.Fields.FirstOrDefault(f => f.Key == field.Key)?.Label ?? field.Key,
-                    string.IsNullOrEmpty(field.Previous) ? L10n.T("空") : field.Previous,
-                    string.IsNullOrEmpty(field.Current) ? L10n.T("空") : field.Current)).ToArray();
-            difference.Text = lines.Length == 0 ? L10n.T("与当前标签相同") : string.Join(Environment.NewLine, lines);
+                    string.IsNullOrEmpty(field.Before) ? L10n.T("空") : field.Before,
+                    string.IsNullOrEmpty(field.After) ? L10n.T("空") : field.After)).ToArray();
+            var identity = L10n.F("记录 #{0} · 年份 {1} · 音轨 {2} · 碟号 {3}", item.Id, item.Tag("DATE"), item.Tag("TRACKNUMBER"), item.Tag("DISCNUMBER"));
+            if (item.Backup is not null) identity += Environment.NewLine + L10n.F("备份文件：{0}", item.Backup);
+            identity += Environment.NewLine + item.Display;
+            string comparison = item.TagChanges is null ? L10n.T("缺少当次保存结果，以下对比历史与当前载入值。") : L10n.T("本次保存前 → 保存后");
+            difference.Text = identity + Environment.NewLine + comparison + Environment.NewLine
+                + (lines.Length == 0 ? L10n.T("文字标签没有差异") : string.Join(Environment.NewLine, lines));
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && list.SelectedItem is HistoryItem item) { ViewModel.ApplyHistory(item); EditorScroll.ChangeView(null, 0, null); }
+        if (ViewModel.History.Count > 0) list.SelectedIndex = 0;
+        var release = ConfigureScrollableDialogLayout(dialog, body, 1100);
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && list.SelectedItem is HistoryItem item)
+            {
+                ViewModel.ApplyHistory(item);
+                EditorScroll.ChangeView(null, 0, null);
+            }
+        }
+        finally { release(); }
     }
 
     private async void OnOpenSearch(object sender, RoutedEventArgs e) => await ShowSearchSurfaceAsync((sender as FrameworkElement)?.Tag as string);
@@ -623,8 +671,7 @@ public sealed partial class MainWindow : Window
         var options = ViewModel.SearchApplicationOptions;
         if (target is not null)
         {
-            options = new OnlineApplicationOptions();
-            options.Load(ViewModel.SearchApplicationOptions.ToSettings());
+            options = ViewModel.SearchApplicationOptions.Clone();
             foreach (var field in options.Fields) field.Enabled = field.Key.Equals(target, StringComparison.OrdinalIgnoreCase);
         }
         var applyOptions = CreateApplicationOptionsEditor(options, showNetwork: false);
@@ -681,7 +728,7 @@ public sealed partial class MainWindow : Window
             if (results.SelectedItem is not SearchResult result) { args.Cancel = true; return; }
             var deferral = args.GetDeferral();
             search.IsEnabled = false; cancel.IsEnabled = true;
-            await ViewModel.ApplySearchAsync(result, options);
+            await ViewModel.ApplySearchAsync(result, options, options.CombineSources);
             args.Cancel = true;
             message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
             if (!ViewModel.HasError)
@@ -711,17 +758,19 @@ public sealed partial class MainWindow : Window
         var pattern = new TextBox { Header = L10n.T("文件名模板"), Text = ViewModel.RenamePattern, PlaceholderText = "{artist} - {title}" };
         var presets = new ComboBox { PlaceholderText = L10n.T("选择预设") };
         foreach (string template in new[] { "{artist} - {title}", "{track:02} - {title}", "{albumartist} - {album} - {track:02} - {title}", "{title}" }) presets.Items.Add(template);
+        if (!string.IsNullOrWhiteSpace(ViewModel.FilenameCustomPattern)) presets.Items.Add(ViewModel.FilenameCustomPattern);
         var sidecars = new CheckBox { Content = L10n.T("同步移动同名歌词与图片"), IsChecked = ViewModel.RenameSidecars };
         var numberConflicts = new CheckBox { Content = L10n.T("重名时追加序号"), IsChecked = ViewModel.RenameNumberConflicts };
-        var help = new TextBlock { Text = L10n.T("支持 {artist} {title} {album} {albumartist} {track:02} {disc} {year} {comment} {composer} {lyricist} {genre} {filename} {ext}。省略 {ext} 时保留原扩展名。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 620, Opacity = 0.7 };
+        var help = new TextBlock { Text = L10n.T("支持 {artist} {first_artist} {title} {album} {albumartist} {track:02} {disc} {year} {comment} {composer} {lyricist} {genre} {filename} {ext}。省略 {ext} 时保留原扩展名。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 620, Opacity = 0.7 };
         var preview = new Button { Content = L10n.T("生成预览") };
-        var list = new ListView { ItemsSource = ViewModel.RenameItems, Height = 300, DisplayMemberPath = "Display" };
+        var list = MovePreviewList(ViewModel.RenameItems);
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var content = new StackPanel { Spacing = 12, MinWidth = 0 };
         foreach (var control in new UIElement[] { presets, pattern, sidecars, numberConflicts, help, preview, list, message }) content.Children.Add(control);
         var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("批量重命名"), Content = scroll, PrimaryButtonText = L10n.T("应用重命名"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
         var detachLayout = ConfigureScrollableDialogLayout(dialog, scroll);
+        var detachItems = ObserveRenameItems(dialog);
         void Invalidate() { ViewModel.InvalidateRenamePreview(); dialog.IsPrimaryButtonEnabled = false; }
         pattern.TextChanged += (_, _) => Invalidate();
         presets.SelectionChanged += (_, _) => { if (presets.SelectedItem is string template) pattern.Text = template; };
@@ -736,7 +785,7 @@ public sealed partial class MainWindow : Window
             ViewModel.RenameNumberConflicts = numberConflicts.IsChecked == true;
             await ViewModel.PreviewRenameAsync();
             message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
-            dialog.IsPrimaryButtonEnabled = !ViewModel.HasError && ViewModel.IsIdle && ViewModel.RenameItems.Any(i => i.CanApply);
+            dialog.IsPrimaryButtonEnabled = !ViewModel.HasError && ViewModel.IsIdle && ViewModel.RenameItems.Any(i => i.Selected && i.CanApply);
             preview.IsEnabled = pattern.IsEnabled = sidecars.IsEnabled = numberConflicts.IsEnabled = presets.IsEnabled = true;
         };
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -751,7 +800,13 @@ public sealed partial class MainWindow : Window
         };
         dialog.Closing += async (_, args) => { if (ViewModel.IsBusy) { args.Cancel = true; await ViewModel.CancelAsync(); } };
         try { await dialog.ShowAsync(); }
-        finally { detachLayout(); ViewModel.InvalidateRenamePreview(); }
+        finally { detachItems(); detachLayout(); ViewModel.InvalidateRenamePreview(); }
+        ViewModel.FilenameWorkspace = "rename";
+        ViewModel.RenamePattern = pattern.Text;
+        if (!presets.Items.Contains(pattern.Text) && !string.IsNullOrWhiteSpace(pattern.Text)) ViewModel.FilenameCustomPattern = pattern.Text;
+        ViewModel.RenameSidecars = sidecars.IsChecked == true;
+        ViewModel.RenameNumberConflicts = numberConflicts.IsChecked == true;
+        await ViewModel.RememberNamingToolAsync();
     }
 
     private async void OnOpenBatchMatch(object sender, RoutedEventArgs e) => await ShowMatchSurfaceAsync();
@@ -776,7 +831,9 @@ public sealed partial class MainWindow : Window
         var options = ViewModel.AutoMatchOptions;
         var applyOptions = CreateApplicationOptionsEditor(options, showNetwork: true);
         var sources = CreateOnlineProviderSelector(out var applyProviders);
-        var combineSources = new CheckBox { Content = L10n.T("按字段优先级组合多个来源"), IsChecked = false };
+        var combineSources = new CheckBox { Content = L10n.T("按字段优先级组合多个来源"), IsChecked = options.CombineSources };
+        combineSources.Checked += (_, _) => options.CombineSources = true;
+        combineSources.Unchecked += (_, _) => options.CombineSources = false;
         ToolTipService.SetToolTip(combineSources, L10n.T("会增加网络请求。请先核对匹配预览；仅在勾选时按字段来源策略扩展其它来源，默认只使用已核对的候选。"));
         var alternatives = new ComboBox { Header = L10n.T("所选歌曲的其它候选（无需重新联网）"), DisplayMemberPath = "Display", HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = false, Visibility = Visibility.Collapsed };
         bool restoringAlternative = false;
@@ -917,6 +974,10 @@ public sealed partial class MainWindow : Window
         var alwaysTray = new CheckBox { Content = L10n.T("始终在通知区域显示图标"), IsChecked = ViewModel.AlwaysShowTrayIcon };
         var minimizeTray = new CheckBox { Content = L10n.T("最小化到通知区域"), IsChecked = ViewModel.MinimizeToTray };
         var id3 = new ComboBox { Header = L10n.T("MP3 标签版本"), SelectedIndex = ViewModel.Id3VersionIndex, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var layers = new ComboBox { Header = L10n.T("MP3 多层标签"), HorizontalAlignment = HorizontalAlignment.Stretch };
+        layers.Items.Add(L10n.T("同步旧层已有的可表达字段"));
+        layers.Items.Add(L10n.T("只编辑 ID3v2，保留旧层原值"));
+        layers.SelectedIndex = ViewModel.Mp3LayerIndex;
         id3.Items.Add("ID3v2.3 · UTF-16"); id3.Items.Add("ID3v2.4 · UTF-8"); id3.SelectedIndex = ViewModel.Id3VersionIndex;
         var limit = new NumberBox { Header = L10n.T("每个文件保留的历史条数"), Minimum = 1, Maximum = 1000, Value = ViewModel.HistoryLimit, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
         var theme = new ComboBox { Header = L10n.T("外观"), HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -946,7 +1007,10 @@ public sealed partial class MainWindow : Window
         foreach (string label in new[] { L10n.T("自动"), "JPEG", "PNG" }) coverWriteFormat.Items.Add(label);
         coverWriteFormat.SelectedIndex = Math.Max(0, Array.IndexOf(coverWriteFormats, ViewModel.CoverWriteFormat));
         var coverWriteQuality = new NumberBox { Header = L10n.T("JPEG 质量（1–100）"), Value = ViewModel.CoverWriteQuality, Minimum = 1, Maximum = 100, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
-        var lastfmKey = new PasswordBox { Header = L10n.T("Last.fm API Key（可选）"), Password = ViewModel.LastFmApiKey };
+        var lastfmKey = new PasswordBox { Header = L10n.T("Last.fm API Key（留空保留现有密钥）") };
+        var clearKey = new CheckBox { Content = L10n.T("移除已保存的 Last.fm 密钥"), IsEnabled = ViewModel.LastFmConfigured };
+        clearKey.Checked += (_, _) => { lastfmKey.Password = ""; lastfmKey.IsEnabled = false; };
+        clearKey.Unchecked += (_, _) => lastfmKey.IsEnabled = true;
         var itunesCountry = new TextBox { Header = L10n.T("iTunes 商店国家（两位代码）"), Text = ViewModel.ItunesCountry, MaxLength = 2, CharacterCasing = CharacterCasing.Upper };
         var searchFilename = new CheckBox { Content = L10n.T("用文件名作为搜索词"), IsChecked = ViewModel.SearchUseFilename };
         var searchArtist = new CheckBox { Content = L10n.T("搜索词包含艺术家"), IsChecked = ViewModel.SearchUseArtist };
@@ -978,10 +1042,11 @@ public sealed partial class MainWindow : Window
         var providers = new Expander { Header = L10n.T("默认在线来源"), Content = providersContent, HorizontalAlignment = HorizontalAlignment.Stretch };
         var extensions = new TextBox { Header = L10n.T("仅载入这些后缀（留空为全部支持格式）"), Text = ViewModel.RestrictExtensions, PlaceholderText = "mp3; flac; m4a" };
         var ignoreVideo = new CheckBox { Content = L10n.T("忽略包含视频轨的 MP4 / M4A 文件"), IsChecked = ViewModel.FileFilterIgnoreVideo };
+        var replaceOnAdd = new CheckBox { Content = L10n.T("手动添加封面时替换全部原图（保存前确认）"), IsChecked = ViewModel.ReplacePicturesOnAdd };
         var sourcePriorities = CreateSourcePrioritySettings(out var saveSourcePriorities, out var reloadSourcePriorities);
         var minimumDuration = new NumberBox { Header = L10n.T("最短音频时长（秒，0 为不限）"), Value = ViewModel.MinimumDurationSeconds, Minimum = 0, Maximum = 86400, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
         var advancedContent = new StackPanel { Spacing = 14 };
-        foreach (UIElement element in new UIElement[] { sidecar, encoding, lyricDirectory, lyricPattern, translationMode, translationConnector, maxDimension, maxBytes, coverWriteFormat, coverWriteQuality, lastfmKey, itunesCountry, searchFilename, searchArtist, searchAlbum, extensions, minimumDuration, ignoreVideo }) advancedContent.Children.Add(element);
+        foreach (UIElement element in new UIElement[] { sidecar, encoding, lyricDirectory, lyricPattern, translationMode, translationConnector, maxDimension, maxBytes, coverWriteFormat, coverWriteQuality, replaceOnAdd, lastfmKey, clearKey, itunesCountry, searchFilename, searchArtist, searchAlbum, extensions, minimumDuration, ignoreVideo }) advancedContent.Children.Add(element);
         var advanced = new Expander { Header = L10n.T("歌词输出、封面与在线服务"), Content = advancedContent, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var migration = new Button { Content = L10n.T("从旧版 MusicTag 文件夹导入…") };
         var note = new TextBlock { Text = L10n.T("设置、备份与历史均存放在程序目录。旧版导入仅迁移设置与标签历史；音乐列表只保留在当前会话，请手动添加文件或文件夹。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 500, Opacity = 0.7 };
@@ -990,7 +1055,7 @@ public sealed partial class MainWindow : Window
         var updateMessage = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 500, IsTextSelectionEnabled = true };
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 500 };
         var content = new StackPanel { Spacing = 16, MinWidth = 460 };
-        foreach (var control in new UIElement[] { recursive, keepTime, backup, id3, limit, theme, language, alwaysTray, minimizeTray, artistConnector, providers, sourcePriorities, advanced, migration, checkAtStartup, ignoredVersion, checkUpdate, updateMessage, release, note, message }) content.Children.Add(control);
+        foreach (var control in new UIElement[] { recursive, keepTime, backup, id3, layers, limit, theme, language, alwaysTray, minimizeTray, artistConnector, providers, sourcePriorities, advanced, migration, checkAtStartup, ignoredVersion, checkUpdate, updateMessage, release, note, message }) content.Children.Add(control);
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("设置"), Content = new ScrollViewer { Content = content, MaxHeight = 600 }, PrimaryButtonText = L10n.T("保存"), CloseButtonText = L10n.T("关闭") };
         checkUpdate.Click += async (_, _) =>
         {
@@ -1000,15 +1065,53 @@ public sealed partial class MainWindow : Window
             if (Uri.TryCreate(ViewModel.UpdateUrl, UriKind.Absolute, out var uri) && uri.Scheme == "https") { release.NavigateUri = uri; release.Visibility = Visibility.Visible; }
             checkUpdate.IsEnabled = true;
         };
-        migration.Click += async (_, _) =>
+        string? migrationFolder = null, previewId = null;
+        var resetMigration = new Button { Content = L10n.T("重新选择目录"), Visibility = Visibility.Collapsed };
+        content.Children.Insert(content.Children.IndexOf(migration) + 1, resetMigration);
+        void ResetMigration()
         {
-            string? directory = await PickFolderAsync();
-            if (directory is null) return;
+            migrationFolder = previewId = null;
+            migration.Content = L10n.T("从旧版 MusicTag 文件夹导入…");
+            resetMigration.Visibility = Visibility.Collapsed;
+            message.Text = "";
+        }
+        resetMigration.Click += (_, _) => ResetMigration();
+        migration.Click += async (_, _) => await SafeAsync(async () =>
+        {
+            if (migrationFolder is null)
+            {
+                string? directory = await PickFolderAsync();
+                if (directory is null) return;
+                var plan = await ViewModel.Core.ExecuteAsync("migration_preview", new { directory });
+                var summary = new List<string> { directory, L10n.T("以下为导入预览，尚未写入。") };
+                foreach (var change in plan.GetProperty("changes").EnumerateArray())
+                    summary.Add($"{change.GetProperty("target")}   {change.GetProperty("before")} → {change.GetProperty("after")}");
+                foreach (var row in plan.GetProperty("decisions").EnumerateArray())
+                {
+                    var decision = row.GetProperty("status").GetString() switch
+                    {
+                        "adopted" => "采用旧值", "preserved" => "保留新版", "invalid" => "无效", "unsupported" => "不再支持", _ => "仅存档"
+                    };
+                    var destination = row.TryGetProperty("target", out var target) ? " → " + target.GetString() : "";
+                    summary.Add($"{row.GetProperty("source")}{destination} · {L10n.T(decision)}");
+                }
+                if (plan.GetProperty("history_rows").ValueKind == JsonValueKind.Number)
+                    summary.Add(L10n.F("发现旧历史 {0} 条，实际导入时去重。", plan.GetProperty("history_rows").GetInt64()));
+                foreach (var warning in plan.GetProperty("warnings").EnumerateArray()) summary.Add(L10n.Message(warning.ToString()));
+                message.Text = string.Join("\n", summary);
+                if (plan.GetProperty("migration_status").GetString() is "no_source" or "failed") return;
+                migrationFolder = directory;
+                previewId = plan.GetProperty("preview_id").GetString();
+                migration.Content = L10n.T("确认导入并重新载入设置");
+                resetMigration.Visibility = Visibility.Visible;
+                return;
+            }
             migration.IsEnabled = false;
-            await ViewModel.ImportMigrationAsync(directory);
+            await ViewModel.ImportMigrationAsync(migrationFolder, previewId);
+            ResetMigration();
             message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
             recursive.IsOn = ViewModel.Recursive; keepTime.IsOn = ViewModel.KeepModifiedTime;
-            backup.IsOn = ViewModel.BackupEnabled; id3.SelectedIndex = ViewModel.Id3VersionIndex;
+            backup.IsOn = ViewModel.BackupEnabled; id3.SelectedIndex = ViewModel.Id3VersionIndex; layers.SelectedIndex = ViewModel.Mp3LayerIndex;
             limit.Value = ViewModel.HistoryLimit; theme.SelectedIndex = ViewModel.ThemeIndex;
             sidecar.IsOn = ViewModel.SaveSidecarLyrics; encoding.SelectedItem = ViewModel.LyricsEncoding;
             lyricDirectory.Text = ViewModel.LyricsDirectory; lyricPattern.Text = ViewModel.LyricsFilenamePattern;
@@ -1016,7 +1119,8 @@ public sealed partial class MainWindow : Window
             maxDimension.Value = ViewModel.CoverMaxDimension; maxBytes.Value = ViewModel.MaxCoverBytes / 1024d;
             coverWriteFormat.SelectedIndex = Math.Max(0, Array.IndexOf(coverWriteFormats, ViewModel.CoverWriteFormat));
             coverWriteQuality.Value = ViewModel.CoverWriteQuality;
-            lastfmKey.Password = ViewModel.LastFmApiKey; extensions.Text = ViewModel.RestrictExtensions;
+            replaceOnAdd.IsChecked = ViewModel.ReplacePicturesOnAdd;
+            lastfmKey.Password = ""; clearKey.IsChecked = false; clearKey.IsEnabled = ViewModel.LastFmConfigured; extensions.Text = ViewModel.RestrictExtensions;
             itunesCountry.Text = ViewModel.ItunesCountry;
             searchFilename.IsChecked = ViewModel.SearchUseFilename; searchArtist.IsChecked = ViewModel.SearchUseArtist; searchAlbum.IsChecked = ViewModel.SearchUseAlbum;
             alwaysTray.IsChecked = ViewModel.AlwaysShowTrayIcon; minimizeTray.IsChecked = ViewModel.MinimizeToTray;
@@ -1030,55 +1134,88 @@ public sealed partial class MainWindow : Window
             ignoreVideo.IsChecked = ViewModel.FileFilterIgnoreVideo; reloadSourcePriorities();
             foreach (var choice in providerChoices) choice.Box.IsChecked = choice.Get();
             migration.IsEnabled = true;
-        };
+        });
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             var deferral = args.GetDeferral();
-            ViewModel.Recursive = recursive.IsOn; ViewModel.KeepModifiedTime = keepTime.IsOn;
-            ViewModel.BackupEnabled = backup.IsOn; ViewModel.Id3VersionIndex = id3.SelectedIndex;
-            ViewModel.HistoryLimit = double.IsFinite(limit.Value) ? limit.Value : 20;
-            ViewModel.ThemeIndex = theme.SelectedIndex;
-            ViewModel.Language = language.SelectedIndex switch { 1 => "zh-TW", 2 => "en-US", _ => "zh-CN" };
-            ViewModel.AlwaysShowTrayIcon = alwaysTray.IsChecked == true;
-            ViewModel.MinimizeToTray = minimizeTray.IsChecked == true;
-            ViewModel.SetArtistConnector(artistConnector.Text);
-            ViewModel.CheckUpdatesOnStartup = checkAtStartup.IsChecked == true;
-            ViewModel.IgnoredUpdateVersion = ignoredVersion.Text.Trim();
-            ViewModel.OnlineSearchLimit = double.IsFinite(searchLimit.Value) ? (int)searchLimit.Value : 15;
-            ViewModel.OnlineProviderSearchLimits = sourceIds.Select((id, index) => (Id: id, Value: sourceLimitBoxes[index].Value))
-                .Where(choice => double.IsFinite(choice.Value) && choice.Value >= 1)
-                .ToDictionary(choice => choice.Id, choice => (int)choice.Value);
-            ViewModel.SaveSidecarLyrics = sidecar.IsOn;
-            ViewModel.LyricsEncoding = encoding.SelectedItem?.ToString() ?? "utf-8";
-            ViewModel.LyricsDirectory = lyricDirectory.Text; ViewModel.LyricsFilenamePattern = lyricPattern.Text;
-            ViewModel.LyricTranslationMode = translationModes[Math.Clamp(translationMode.SelectedIndex, 0, translationModes.Length - 1)]; ViewModel.LyricTranslationConnector = translationConnector.Text;
-            ViewModel.CoverMaxDimension = double.IsFinite(maxDimension.Value) ? maxDimension.Value : 1600;
-            ViewModel.MaxCoverBytes = double.IsFinite(maxBytes.Value) ? maxBytes.Value * 1024d : 20971520;
-            ViewModel.CoverWriteFormat = coverWriteFormats[Math.Max(0, coverWriteFormat.SelectedIndex)];
-            ViewModel.CoverWriteQuality = double.IsFinite(coverWriteQuality.Value) ? coverWriteQuality.Value : 90;
-            ViewModel.LastFmApiKey = lastfmKey.Password;
-            if (itunesCountry.Text.Length != 2 || !itunesCountry.Text.All(char.IsAsciiLetter)) { message.Text = L10n.T("iTunes 国家代码须为两个英文字母，例如 US、CN 或 JP。"); args.Cancel = true; deferral.Complete(); return; }
-            ViewModel.ItunesCountry = itunesCountry.Text;
-            ViewModel.SearchUseFilename = searchFilename.IsChecked == true; ViewModel.SearchUseArtist = searchArtist.IsChecked == true; ViewModel.SearchUseAlbum = searchAlbum.IsChecked == true;
-            ViewModel.RestrictExtensions = extensions.Text;
-            ViewModel.MinimumDurationSeconds = double.IsFinite(minimumDuration.Value) ? Math.Max(0, minimumDuration.Value) : 0;
-            ViewModel.FileFilterIgnoreVideo = ignoreVideo.IsChecked == true; saveSourcePriorities();
-            foreach (var choice in providerChoices) choice.Set(choice.Box.IsChecked == true);
-            await ViewModel.SaveSettingsAsync(); ApplyTheme(); UpdateTray();
-            if (!ViewModel.HasError) L10n.SetLanguage(ViewModel.Language);
-            args.Cancel = ViewModel.HasError; message.Text = ViewModel.Error;
-            deferral.Complete();
+            try
+            {
+                if (itunesCountry.Text.Length != 2 || !itunesCountry.Text.All(char.IsAsciiLetter))
+                {
+                    message.Text = L10n.T("iTunes 国家代码须为两个英文字母，例如 US、CN 或 JP。");
+                    args.Cancel = true;
+                    return;
+                }
+                var limits = sourceIds.Select((id, index) => (Id: id, Value: sourceLimitBoxes[index].Value))
+                    .Where(choice => double.IsFinite(choice.Value) && choice.Value >= 1)
+                    .ToDictionary(choice => choice.Id, choice => (int)choice.Value);
+                var draft = new JsonObject
+                {
+                    ["recursive"] = recursive.IsOn, ["keep_modified_time"] = keepTime.IsOn,
+                    ["backup_enabled"] = backup.IsOn, ["id3v2_version"] = id3.SelectedIndex == 0 ? 3 : 4,
+                    ["mp3_layers"] = layers.SelectedIndex == 1 ? "primary" : "sync",
+                    ["history_limit"] = double.IsFinite(limit.Value) ? (int)limit.Value : 20,
+                    ["theme"] = theme.SelectedIndex switch { 1 => "light", 2 => "dark", _ => "system" },
+                    ["language"] = language.SelectedIndex switch { 1 => "zh-TW", 2 => "en-US", _ => "zh-CN" },
+                    ["always_show_tray_icon"] = alwaysTray.IsChecked == true, ["minimize_to_tray"] = minimizeTray.IsChecked == true,
+                    ["artist_connector"] = artistConnector.Text, ["check_updates_on_startup"] = checkAtStartup.IsChecked == true,
+                    ["ignored_update_version"] = ignoredVersion.Text.Trim(),
+                    ["online_search_limit"] = double.IsFinite(searchLimit.Value) ? (int)searchLimit.Value : 15,
+                    ["online_provider_search_limits"] = JsonSerializer.SerializeToNode(limits),
+                    ["save_sidecar_lyrics"] = sidecar.IsOn, ["lyrics_encoding"] = encoding.SelectedItem?.ToString() ?? "utf-8",
+                    ["lyrics_directory"] = lyricDirectory.Text, ["lyrics_filename_pattern"] = lyricPattern.Text,
+                    ["lyric_translation_mode"] = translationModes[Math.Clamp(translationMode.SelectedIndex, 0, translationModes.Length - 1)],
+                    ["lyric_translation_connector"] = translationConnector.Text,
+                    ["cover_max_dimension"] = double.IsFinite(maxDimension.Value) ? (int)maxDimension.Value : 1600,
+                    ["max_cover_bytes"] = double.IsFinite(maxBytes.Value) ? (long)(maxBytes.Value * 1024d) : 20971520,
+                    ["cover_write_format"] = coverWriteFormats[Math.Max(0, coverWriteFormat.SelectedIndex)],
+                    ["picture_add_mode"] = replaceOnAdd.IsChecked == true ? "replace_all" : "append",
+                    ["cover_write_quality"] = double.IsFinite(coverWriteQuality.Value) ? (int)coverWriteQuality.Value : 90,
+                    ["itunes_country"] = itunesCountry.Text.ToUpperInvariant(),
+                    ["search_use_filename"] = searchFilename.IsChecked == true, ["search_use_artist"] = searchArtist.IsChecked == true,
+                    ["search_use_album"] = searchAlbum.IsChecked == true, ["restrict_extensions"] = extensions.Text,
+                    ["minimum_duration_seconds"] = double.IsFinite(minimumDuration.Value) ? (int)minimumDuration.Value : 0,
+                    ["file_filter_ignore_video"] = ignoreVideo.IsChecked == true,
+                    ["providers"] = JsonSerializer.SerializeToNode(ViewModel.OrderProviders(sourceIds.Where((_, i) => providerChoices[i].Box.IsChecked == true))),
+                    ["source_field_priority"] = JsonSerializer.SerializeToNode(saveSourcePriorities())
+                };
+                if (clearKey.IsChecked == true || lastfmKey.Password.Length > 0) draft["lastfm_api_key"] = lastfmKey.Password;
+                if (await ViewModel.CommitPreferencesAsync(draft)) { ApplyTheme(); UpdateTray(); }
+                else { args.Cancel = true; message.Text = ViewModel.Error; }
+            }
+            catch (Exception error) { args.Cancel = true; message.Text = L10n.ExceptionMessage(error); }
+            finally { deferral.Complete(); }
         };
         await dialog.ShowAsync();
     }
 
-    private async void OnOperationDetails(object sender, RoutedEventArgs e)
+    private async void OnOperationDetails(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
     {
         var details = ViewModel.RecoveryDetails.Concat(ViewModel.OperationDetails).Distinct().ToArray();
         var text = details.Length == 0 ? "最近的操作没有返回错误。" : string.Join(Environment.NewLine + Environment.NewLine, details);
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("操作记录"), CloseButtonText = L10n.T("关闭"), Content = new ScrollViewer { MaxHeight = 500, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, MaxWidth = 650 } } };
-        await dialog.ShowAsync();
-    }
+        if (ViewModel.UnconfirmedPaths.Length > 0 && ViewModel.IsIdle && !IsAgentActive)
+            dialog.PrimaryButtonText = L10n.T("核对未决文件");
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        var records = await ViewModel.Core.ExecuteAsync("pending_moves");
+        var writes = records.EnumerateArray().Where(r => r.TryGetProperty("kind", out var k) && k.GetString() == "write").ToArray();
+        var choices = new ListView { Height = 220, MaxWidth = 640, ItemsSource = ViewModel.UnconfirmedPaths };
+        var choose = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("核对未决文件"), Content = choices,
+            PrimaryButtonText = L10n.T("重新读取"), CloseButtonText = L10n.T("取消"), IsPrimaryButtonEnabled = false };
+        choices.SelectionChanged += (_, _) => choose.IsPrimaryButtonEnabled = choices.SelectedItem is string;
+        if (await choose.ShowAsync() != ContentDialogResult.Primary || choices.SelectedItem is not string path) return;
+        var file = await ViewModel.Core.ExecuteAsync<AudioFile>("read", new { path, versioned_preview = true });
+        var row = writes.FirstOrDefault(r => string.Equals(r.GetProperty("path").GetString(), path, StringComparison.OrdinalIgnoreCase));
+        bool pending = row.ValueKind == System.Text.Json.JsonValueKind.Object;
+        bool changed = pending && row.GetProperty("observed").GetString() == "changed";
+        string message = $"{path}\n{file.Title} · {file.Artist} · {file.DurationMs / 1000d:0.0}s\n"
+            + (pending ? L10n.F("备份文件：{0}", row.GetProperty("backup").ToString()) + "\n" : "")
+            + L10n.T(changed ? "当前文件与两种预期状态均不一致。确认保留当前文件后，旧备份将保留，此处之前的操作将不可撤销。" : "请核对当前内容和备份。确认只更新恢复记录，不改写音频。");
+        if (!await ConfirmAsync("核对未决文件", message, "确认保留当前文件")) return;
+        if (pending) await ViewModel.Core.ExecuteAsync("confirm_write", new {
+            path, history_id = row.GetProperty("history_id").GetInt64(), source_version = file.SourceVersion, keep_current = changed });
+        await ViewModel.AcknowledgeVerifiedFileAsync(path, file.SourceVersion);
+    });
 
     private async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
@@ -1096,11 +1233,20 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (ViewModel.IsBusy) { ViewModel.Error = "任务正在进行，请等待完成后关闭。"; return; }
-        if (ViewModel.IsDirty && !await ConfirmDiscardAsync()) return;
-        CaptureWindowPlacement();
-        await ViewModel.SaveSettingsAsync();
-        CloseAgentReview();
-        _closeApproved = true;
+        if (_checkingClose) return;
+        _checkingClose = true;
+        try
+        {
+            if (!await ManageDraftsAsync(true)) return;
+            if (ViewModel.IsDirty && !await ConfirmDiscardAsync()) return;
+            CaptureWindowPlacement();
+            await ViewModel.SaveSettingsAsync();
+            if (ViewModel.HasError) return;
+            CloseAgentReview();
+            _closeApproved = true;
+        }
+        catch (Exception ex) { ViewModel.Error = L10n.ExceptionMessage(ex); return; }
+        finally { _checkingClose = false; }
         Close();
     }
 }

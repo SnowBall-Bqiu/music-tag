@@ -29,7 +29,7 @@ public sealed partial class MainWindow
     private AgentPipe? _agentPipe;
     private AgentTask? _agent;
     private readonly Dictionary<string, string> _finishedTasks = new();
-    private readonly HashSet<string> _agentRequests = new(StringComparer.Ordinal);
+    private readonly AgentRequestLedger _agentRequests = new();
     private readonly DispatcherTimer _idleCheck = new() { Interval = TimeSpan.FromSeconds(30) };
     internal bool IsAgentActive => _agent is not null;
 
@@ -43,6 +43,7 @@ public sealed partial class MainWindow
             {
                 _idleCheck.Stop();
                 _agentPipe.Dispose();
+                _agentRequests.Dispose();
                 _agent?.Dispose();
             };
             _idleCheck.Tick += (_, _) =>
@@ -183,7 +184,11 @@ public sealed partial class MainWindow
         switch (request.Command)
         {
             case "task_status": break;
-            case "task_cancel": StopAgentTask(); break;
+            case "task_cancel":
+                if (request.Args["request_id"]?.GetValue<string>() is { } expected && task.RunningRequest != expected)
+                    throw new AgentException("task_unknown", "原请求已结束，未取消后续命令。");
+                StopAgentTask();
+                break;
             case "task_end":
                 if (task.RunningRequest is not null) throw new AgentException("busy", "任务仍在执行。");
                 FinishAgentTask(task);
@@ -204,11 +209,11 @@ public sealed partial class MainWindow
         if (task.RunningRequest is not null) throw new AgentException("busy", "上一条命令仍在执行。");
         task.RunningRequest = request.RequestId;
         task.Command = request.Command;
-        _agentRequests.Add(request.RequestId);
         void OnProgress(TaskProgress? progress) { if (progress is not null) report(progress); }
         ViewModel.Core.TaskProgressChanged += OnProgress;
         try
         {
+            _agentRequests.Add(request.RequestId);
             ViewModel.Error = "";
             AgentActivity.Text = "AI · " + request.Command.Replace('_', ' ');
             if (request.Command is not ("window_status" or "window_hide") && !IsWindowVisible(_trayWindow))
@@ -219,7 +224,7 @@ public sealed partial class MainWindow
             {
                 "batch_apply" when request.Args["matches"] is null =>
                     ViewModel.Matches.Where(m => m.Selected && m.CanApply).Select(m => m.Path).ToArray(),
-                "editor_save" => ViewModel.Selection.Select(f => f.Path).ToArray(),
+                // editor_save may resume a subset. The core accounted for exactly those paths.
                 "save" or "recycle" when request.Args["paths"] is null =>
                     ViewModel.Selection.Select(f => f.Path).ToArray(),
                 _ => null

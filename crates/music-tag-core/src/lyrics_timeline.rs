@@ -228,7 +228,6 @@ fn parse(text: &str) -> Result<Document> {
     // Rust's integer parser accepts ASCII digits. Keep the grammar aligned
     // rather than matching Unicode digits and panicking during conversion.
     let timestamp = Regex::new(r"\[([0-9]{1,4}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\]").unwrap();
-    let header = Regex::new(r"(?i)^\s*(?:\[[a-z][a-z0-9_-]*:[^\]\r\n]*\]\s*)+$").unwrap();
     let offset_tag = Regex::new(r"(?i)\[offset:([^\]]*)\]").unwrap();
     let mut physical = split_lines(text);
     if physical.len() > MAX_LINES {
@@ -236,7 +235,7 @@ fn parse(text: &str) -> Result<Document> {
     }
     let mut offset = None;
     for line in &physical {
-        if !header.is_match(line.raw.trim_start_matches('\u{feff}')) {
+        if !is_header(&line.raw) {
             continue;
         }
         for tag in offset_tag.captures_iter(&line.raw) {
@@ -259,9 +258,7 @@ fn parse(text: &str) -> Result<Document> {
     let mut entries = Vec::new();
     let mut expanded_bytes = 0usize;
     for physical in &mut physical {
-        if header.is_match(physical.raw.trim_start_matches('\u{feff}'))
-            || physical.raw.trim().is_empty()
-        {
+        if is_header(&physical.raw) || physical.raw.trim().is_empty() {
             continue;
         }
         let leading_len = physical.raw.len()
@@ -372,6 +369,234 @@ fn parse(text: &str) -> Result<Document> {
         newline,
     })
 }
+fn display_time(ms: i64) -> Result<String> {
+    if !(0..600_000_000).contains(&ms) {
+        return Err(Error::new(
+            "lyrics_time",
+            "时间超出 LRC 可表示范围，请先调整偏移量",
+        ));
+    }
+    Ok(stamp(ms))
+}
+
+fn is_header(raw: &str) -> bool {
+    static HEADER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    HEADER
+        .get_or_init(|| Regex::new(r"(?i)^\s*(?:\[[a-z][a-z0-9_-]*:[^\]\r\n]*\]\s*)+$").unwrap())
+        .is_match(raw.trim_start_matches('\u{feff}'))
+}
+
+fn without_offset(raw: &str) -> String {
+    static OFFSET: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    OFFSET
+        .get_or_init(|| Regex::new(r"(?i)\[offset:[^\]]*\]").unwrap())
+        .replace_all(raw, "")
+        .into_owned()
+}
+
+// Only leading, structurally valid LRC stamps are timing data. Text such as
+// a bracketed passage in the middle of a lyric must survive every operation.
+pub(crate) fn rewrite(text: &str, operation: &str, shift: i64) -> Result<String> {
+    let doc = parse(text)?;
+    let mut output = Vec::new();
+    let mut timed = Vec::new();
+    for row in doc.physical {
+        let Some(entry) = row
+            .entries
+            .first()
+            .map(|i| &doc.entries[*i])
+            .filter(|e| e.stamp.is_some())
+        else {
+            if operation == "remove_headers" && is_header(&row.raw)
+                || operation == "remove_blank_lines" && row.raw.trim().is_empty()
+            {
+                continue;
+            }
+            let raw = if operation == "remove_timestamps" && is_header(&row.raw) {
+                let v = without_offset(&row.raw);
+                if v.trim().is_empty() {
+                    continue;
+                }
+                v
+            } else {
+                row.raw
+            };
+            if operation == "shift" {
+                output.push(raw + &row.ending)
+            } else {
+                output.push(raw)
+            }
+            continue;
+        };
+        let body = &entry.line.text;
+        match operation {
+            "remove_blank_lines" => {
+                if !body.trim().is_empty() {
+                    output.push(row.raw)
+                }
+            }
+            "remove_timestamps" => output.push(format!("{}{body}", entry.leading)),
+            "normalize_timestamps" => {
+                for index in row.entries {
+                    let time = doc.entries[index].line.time_ms.unwrap() + doc.offset;
+                    timed.push((
+                        time,
+                        format!("{}{}{body}", entry.leading, display_time(time)?),
+                    ));
+                }
+            }
+            "remove_headers" if doc.offset == 0 => output.push(row.raw),
+            "shift" | "remove_headers" => {
+                let mut rewritten = entry.leading.clone();
+                for index in row.entries {
+                    let time = doc.entries[index].line.time_ms.unwrap();
+                    let time = if operation == "shift" {
+                        (time + doc.offset).saturating_add(shift).max(0)
+                    } else {
+                        time
+                    };
+                    rewritten.push_str(&display_time(time)?);
+                }
+                rewritten.push_str(body);
+                if operation == "shift" {
+                    rewritten.push_str(&row.ending)
+                }
+                output.push(rewritten);
+            }
+            _ => return Err(Error::new("operation", "未知歌词操作")),
+        }
+    }
+    timed.sort_by_key(|entry| entry.0);
+    output.extend(timed.into_iter().map(|entry| entry.1));
+    Ok(output.join(if operation == "shift" { "" } else { "\n" }))
+}
+
+#[derive(Default)]
+struct Pair {
+    original: Vec<String>,
+    translated: Vec<String>,
+}
+pub(crate) fn merge(
+    original: &str,
+    translation: &str,
+    mode: &str,
+    connector: &str,
+) -> Result<String> {
+    let mut groups = BTreeMap::<i64, Pair>::new();
+    let mut headers = Vec::new();
+    let mut untranslated = Vec::new();
+    let mut translated = Vec::new();
+    let mut has_translation_time = false;
+    for (input, second) in [(original, false), (translation, true)] {
+        let doc = parse(input)?;
+        for row in doc.physical {
+            if row.entries.is_empty() && !second && is_header(&row.raw) {
+                let header = without_offset(&row.raw);
+                if !header.trim().is_empty() {
+                    headers.push(header);
+                }
+            }
+        }
+        for entry in doc.entries {
+            let body = entry.line.text.trim().to_owned();
+            let Some(time) = entry.line.time_ms else {
+                if second {
+                    translated.push(body)
+                } else {
+                    untranslated.push(body)
+                }
+                continue;
+            };
+            if second && body.is_empty() {
+                continue;
+            }
+            let pair = groups.entry(time).or_default();
+            let lines = if second {
+                has_translation_time = true;
+                &mut pair.translated
+            } else {
+                &mut pair.original
+            };
+            if !lines.contains(&body) {
+                lines.push(body)
+            }
+        }
+    }
+    if !has_translation_time {
+        if translated.is_empty() {
+            return Ok(original.to_owned());
+        }
+        return Ok(format!(
+            "{}\n\n{}",
+            original.trim_end(),
+            translated.join("\n")
+        ));
+    }
+    let offset = groups
+        .keys()
+        .next()
+        .copied()
+        .unwrap_or(0)
+        .min(0)
+        .checked_neg()
+        .ok_or_else(|| Error::new("lyrics_offset", "偏移量过大"))?;
+    if offset != 0 {
+        headers.push(format!("[offset:{offset}]"))
+    }
+    let token = |time: i64| {
+        display_time(
+            time.checked_add(offset)
+                .ok_or_else(|| Error::new("lyrics_offset", "偏移量过大"))?,
+        )
+    };
+    let mut output = headers;
+    output.extend(untranslated);
+    let mut entries = groups.into_iter().peekable();
+    while let Some((time, mut pair)) = entries.next() {
+        let header = token(time)?;
+        pair.translated.retain(|s| !pair.original.contains(s));
+        if pair.original.is_empty() || pair.translated.is_empty() {
+            for line in pair.original.into_iter().chain(pair.translated) {
+                output.push(format!("{header}{line}"))
+            }
+            continue;
+        }
+        let converted = pair.translated.join(" / ");
+        if mode == "same_line" {
+            let content = pair.original.join(" / ");
+            if matches!(connector, "（）" | "「」" | "『』" | "〖〗" | "【】") {
+                let mut pair = connector.chars();
+                let left = pair.next().unwrap();
+                let right = pair.next().unwrap();
+                output.push(format!("{header}{content}{left}{converted}{right}"));
+            } else {
+                output.push(format!("{header}{content}{connector}{converted}"))
+            }
+            continue;
+        }
+        for line in pair.original {
+            output.push(format!("{header}{line}"))
+        }
+        let when = if mode == "delayed_translation" {
+            entries.peek().map_or_else(
+                || time.saturating_add(10_000),
+                |(next, _)| {
+                    if next.saturating_sub(time) > 10 {
+                        *next - 10
+                    } else {
+                        time + (next - time) / 2
+                    }
+                },
+            )
+        } else {
+            time
+        };
+        output.push(format!("{}{converted}", token(when)?));
+    }
+    output.extend(translated);
+    Ok(output.join("\n"))
+}
+
 fn split_lines(text: &str) -> Vec<Physical> {
     let bytes = text.as_bytes();
     let mut start = 0;

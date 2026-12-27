@@ -18,6 +18,7 @@ pub enum OriginalId3Source {
 pub struct OriginalId3Text {
     pub source: OriginalId3Source,
     pub fields: BTreeMap<String, Vec<Vec<u8>>>,
+    pub skipped: BTreeSet<String>,
 }
 
 /// Read common single-byte/UTF-8 ID3 text fields before TagLib decodes them.
@@ -100,6 +101,7 @@ fn read_on_disk(path: &Path) -> Result<OriginalId3Text, String> {
     Ok(OriginalId3Text {
         source: OriginalId3Source::Id3v1,
         fields,
+        skipped: BTreeSet::new(),
     })
 }
 
@@ -166,7 +168,11 @@ fn parse_v2(
         }
     }
     fields.retain(|key, values| !unsafe_keys.contains(key.as_str()) && !values.is_empty());
-    Ok(OriginalId3Text { source, fields })
+    Ok(OriginalId3Text {
+        source,
+        fields,
+        skipped: unsafe_keys.into_iter().map(str::to_owned).collect(),
+    })
 }
 
 fn text_values(
@@ -226,6 +232,13 @@ fn field_key(identifier: &[u8]) -> Option<&'static str> {
         b"TALB" => "ALBUM",
         b"TPE2" => "ALBUMARTIST",
         b"TCOM" => "COMPOSER",
+        b"TPE3" => "CONDUCTOR",
+        b"TPOS" => "DISCNUMBER",
+        b"TRCK" => "TRACKNUMBER",
+        b"TDRC" | b"TYER" => "DATE",
+        b"TCON" => "GENRE",
+        b"TCOP" => "COPYRIGHT",
+        b"TPUB" => "LABEL",
         b"TEXT" => "LYRICIST",
         b"COMM" => "COMMENT",
         b"USLT" => "LYRICS",

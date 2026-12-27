@@ -96,9 +96,14 @@ TakFile::TakFile(TagLib::FileName name) : TagLib::File(name) {
     throw std::runtime_error("Invalid TAK signature");
 
   auto fileEnd = length();
-  // A separate legacy suffix is preserved by tag edits. The native metadata
-  // for TAK itself is APEv2.
-  if(fileEnd >= 128 && readAt(*this, fileEnd - 128, 3) == "TAG") fileEnd -= 128;
+  // At a complete APEv2 size of 131 bytes the "TAG" inside the header
+  // starts exactly 128 bytes from EOF. Never truncate the search first.
+  const bool atEnd = fileEnd >= apeFooterSize &&
+    readAt(*this, fileEnd - apeFooterSize, 8) == "APETAGEX";
+  if(!atEnd && fileEnd >= 128 && readAt(*this, fileEnd - 128, 3) == "TAG") {
+    legacy = true;
+    fileEnd -= 128;
+  }
   tagStart = fileEnd;
   if(fileEnd >= apeFooterSize) {
     const auto footerOffset = fileEnd - apeFooterSize;
@@ -164,6 +169,14 @@ TakFile::TakFile(TagLib::FileName name) : TagLib::File(name) {
 
 bool TakFile::save() {
   if(readOnly() || !isValid()) return false;
+  if(stripLegacy && legacy) {
+    if(length() < 128 || readAt(*this, length() - 128, 3) != "TAG")
+      throw std::runtime_error("TAK legacy suffix changed before clearing");
+    const auto end = length() - 128;
+    removeBlock(end, 128);
+    if(length() != end) return false;
+    legacy = false;
+  }
   const auto sizeBefore = length();
   const auto oldTagSize = tagSize;
   if(ape->isEmpty()) {

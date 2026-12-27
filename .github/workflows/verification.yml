@@ -1,0 +1,114 @@
+name: Riffden release verification
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
+  RUSTUP_TOOLCHAIN: '1.96.1'
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore pinned dependencies and compile native bridge
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --only-binary=:all: mutagen==1.47.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet restore apps/MusicTag.WinUI/MusicTag.WinUI.csproj -r win-x64 -p:Platform=x64 --locked-mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet restore tests/MusicTag.ImportRegression/MusicTag.ImportRegression.csproj --locked-mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet restore tests/MusicTag.InteropRegression/MusicTag.InteropRegression.csproj --locked-mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/build-native.ps1
+      - name: Static checks
+        run: |
+          python scripts/check-localization.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+      - name: Rust, native and .NET offline regression
+        run: ./scripts/test.ps1 -Offline
+      - name: Build a clean package and check the actual ZIP
+        run: |
+          ./scripts/test-package-guards.ps1
+          ./scripts/build.ps1 -Offline -SkipNative -PackageDirectory .build/package-win
+          Expand-Archive -LiteralPath .build/package-win.zip -DestinationPath '.build/解压 测试'
+          $cli = '.build/解压 测试/music-tag-cli.exe'
+          python scripts/update-capabilities.py $cli --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-portable.py $cli crates/music-tag-taglib/tests/fixtures/synthetic.tak .build/deps/taglib-2.3.2/tests/data/lame_cbr.mp3
+
+      - name: Check file protection and replay the original audit on the extracted ZIP
+        run: |
+          $cli = '.build/解压 测试/music-tag-cli.exe'
+          $tak = 'crates/music-tag-taglib/tests/fixtures/synthetic.tak'
+          $mp3 = '.build/deps/taglib-2.3.2/tests/data/lame_cbr.mp3'
+          ./scripts/test-interop.ps1 -PackageDirectory (Split-Path -Parent $cli)
+          ./scripts/test-desktop-timeout.ps1 -Cli $cli
+          python scripts/test-formats.py $cli .build/deps/taglib-2.3.2/tests/data $tak
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-formats.py $cli .build/deps/taglib-2.3.2/tests/data $tak --independent
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-protection.py $cli $tak $mp3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python docs/riffden-audit-repro.py $cli --strict --during-write --fixtures $tak $mp3
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check Linux-specific code
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal --component rustfmt,clippy
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build, test and verify the Linux archive without live music services
+        shell: pwsh
+        run: ./scripts/build-linux.ps1 -OutputDirectory .build/package-linux
+      - name: Check archive digest and supported commands
+        run: |
+          cd .build/package-linux
+          sha256sum --check MusicTag-Linux-x64.tar.gz.sha256
+          mkdir -p ../unpacked
+          tar -xzf MusicTag-Linux-x64.tar.gz -C ../unpacked
+          cli=../unpacked/MusicTag-Linux-x64/music-tag-cli
+          python3 ../../scripts/update-capabilities.py "$cli" --check
+          python3 -m pip install --no-deps --only-binary=:all: mutagen==1.47.0
+          tar -xzf ../downloads/taglib-2.3.2.tar.gz -C ../unpacked taglib-2.3.2/tests/data
+          python3 ../../scripts/test-formats.py "$cli" ../unpacked/taglib-2.3.2/tests/data ../../crates/music-tag-taglib/tests/fixtures/synthetic.tak --independent
+      - name: Verify public release status and direct album artwork from the Linux tarball
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/riffden-acceptance-')
+        timeout-minutes: 5
+        run: python3 -u scripts/test-live-metadata.py .build/unpacked/MusicTag-Linux-x64/music-tag-cli --release-check

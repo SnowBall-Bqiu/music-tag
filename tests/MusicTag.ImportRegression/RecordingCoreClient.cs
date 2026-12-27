@@ -48,8 +48,25 @@ public sealed class CoreClient
             case "info": response = new { data_directory = "in-memory-test-data", pending_moves = Array.Empty<object>() }; break;
             case "settings_get": response = Settings.DeepClone(); break;
             case "settings_save":
-                Settings = JsonNode.Parse(call.Args.GetProperty("settings").GetRawText())!.AsObject();
-                response = new { saved = true }; break;
+                var patch = JsonNode.Parse(call.Args.GetProperty("settings").GetRawText())!.AsObject();
+                foreach (var (key, value) in patch)
+                {
+                    if (key is "online_application_options" or "auto_match_options" && value is JsonObject options)
+                    {
+                        var target = (Settings[key] ??= new JsonObject()).AsObject();
+                        foreach (var (field, next) in options)
+                        {
+                            if (field == "lyric_cleanup" && next is JsonObject cleanup)
+                            {
+                                var flags = (target[field] ??= new JsonObject()).AsObject();
+                                foreach (var (name, flag) in cleanup) flags[name] = flag?.DeepClone();
+                            }
+                            else target[field] = next?.DeepClone();
+                        }
+                    }
+                    else if (key != "lastfm_api_key") Settings[key] = value?.DeepClone();
+                }
+                response = Settings.DeepClone(); break;
             case "scan":
                 response = ScanOverride is null ? Scan(call) : await ScanOverride(call); break;
             case "read":

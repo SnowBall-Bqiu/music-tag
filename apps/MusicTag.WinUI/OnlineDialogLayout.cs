@@ -10,7 +10,7 @@ public sealed partial class MainWindow
 {
     private Action ConfigureOnlineDialogLayout(ContentDialog dialog, ScrollViewer body) => ConfigureScrollableDialogLayout(dialog, body);
 
-    private Action ConfigureScrollableDialogLayout(ContentDialog dialog, ScrollViewer body)
+    private Action ConfigureScrollableDialogLayout(ContentDialog dialog, ScrollViewer body, double maxWidth = 840)
     {
         body.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         body.HorizontalScrollMode = ScrollMode.Disabled;
@@ -21,7 +21,7 @@ public sealed partial class MainWindow
 
         void UpdateSize(object? sender, SizeChangedEventArgs? args)
         {
-            double width = Math.Max(0, Math.Min(840, Root.ActualWidth - 48));
+            double width = Math.Max(0, Math.Min(maxWidth, Root.ActualWidth - 48));
             double height = Math.Max(0, Root.ActualHeight - 32);
             // The template's BackgroundElement uses these resources, rather
             // than ContentDialog.MaxWidth. Keep its padded body inside it.

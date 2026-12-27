@@ -165,19 +165,10 @@ struct Command {
 }
 
 // Keep the common catalog discoverable on Linux while identifying the parts
-// which need the Windows desktop, Recycle Bin or Windows NLS.
-pub(super) fn linux_unavailable(operation: &str, args: &Value) -> Option<&'static str> {
+// which need the Windows desktop or Recycle Bin.
+pub(super) fn linux_unavailable(operation: &str) -> Option<&'static str> {
     match operation {
         "recycle" => Some("The Windows Recycle Bin is unavailable on Linux."),
-        "filename_transform_preview" => Some("Chinese script conversion requires Windows NLS."),
-        "tags_transform_preview"
-            if matches!(
-                args["operation"].as_str(),
-                Some("simplified" | "traditional")
-            ) =>
-        {
-            Some("Chinese script conversion requires Windows NLS.")
-        }
         _ if requires_desktop(operation) => Some("This command requires the Windows desktop."),
         _ => None,
     }
@@ -198,12 +189,12 @@ impl Command {
     }
 
     fn tag_updates(&self) -> bool {
-        matches!(self.operation, "save" | "editor_set")
+        matches!(self.operation, "save" | "save_preview" | "editor_set")
     }
 
     fn unavailable(&self) -> Option<&'static str> {
         if cfg!(target_os = "linux") {
-            linux_unavailable(self.operation, &Value::Null)
+            linux_unavailable(self.operation)
         } else {
             None
         }
@@ -251,6 +242,10 @@ impl Command {
                     "description": "Append a value to a tag in this update. Repeat the same key for multiple values."
                 }));
             }
+            arguments.push(
+                json!({"name":"clear","type":"KEY","flag":"--clear","repeatable":true,
+                "description":"Alias for --untag KEY. Use --clear-all for the entire file."}),
+            );
             arguments.push(json!({
                 "name": "untag", "type": "KEY", "flag": "--untag", "repeatable": true,
                 "description": "Remove the named tag. For tags clear, --tag is an alias."
@@ -291,6 +286,9 @@ impl Command {
             "result": commands::result(self.operation),
             "example": format!("music-tag-cli {}", self.example()),
         });
+        schema["linux_headless"] = json!(linux_unavailable(self.operation).is_none());
+        schema["available"] = json!(true);
+        schema["available_modes"] = schema["execution_modes"].clone();
         if cfg!(target_os = "linux") {
             let reason = self.unavailable();
             schema["available"] = json!(reason.is_none());
@@ -348,10 +346,11 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, String> {
         "schema" | "--schema" => return Ok(Parsed::Schema(schema(&args[1..])?)),
         _ => {}
     }
-    if let Some((last, selector)) = args.split_last() {
-        if matches!(last.as_str(), "--help" | "-h") && !selector.iter().any(|word| word == "--") {
-            return Ok(Parsed::Help(help(selector)?));
-        }
+    if let Some((last, selector)) = args.split_last()
+        && matches!(last.as_str(), "--help" | "-h")
+        && !selector.iter().any(|word| word == "--")
+    {
+        return Ok(Parsed::Help(help(selector)?));
     }
     let (command, consumed) = find_command(args).ok_or_else(|| {
         let phrase = args
@@ -413,10 +412,10 @@ fn selected_commands(selector: &[String]) -> Result<Vec<&'static Command>, Strin
     if !commands.is_empty() {
         return Ok(commands);
     }
-    if let Some((command, count)) = find_command(selector) {
-        if count == selector.len() {
-            return Ok(vec![command]);
-        }
+    if let Some((command, count)) = find_command(selector)
+        && count == selector.len()
+    {
+        return Ok(vec![command]);
     }
     Err(format!("Unknown command or command group: {phrase}"))
 }
@@ -425,12 +424,16 @@ fn schema(selector: &[String]) -> Result<Value, String> {
     Ok(json!({
         "schema_version": 1,
         "program": "music-tag-cli",
+        "capabilities": music_tag_core::capabilities(),
         "output": "JSON",
         "global_arguments": [
             {"flag":"--mode","values":["auto","desktop","headless"],"default":"auto"},
             {"flag":"--data-dir","type":"path","description":"Use a specific application data directory."},
             {"flag":"--instance","type":"string","description":"Target a desktop instance."},
             {"flag":"--task","type":"string","description":"Associate the command with an AI task ID."},
+            {"flag":"--compact-pictures","type":"boolean","description":"Return Base64 instead of numeric picture arrays. Inputs support either form."},
+            {"flag":"--desktop-idle-ms","type":"integer","default":300000,"description":"Desktop idle timeout. Only changed progress extends it."},
+            {"flag":"--cancel-wait-ms","type":"integer","default":5000,"description":"Maximum wait for cancellation and final receipt."},
             {"flag":"--request-id","type":"string","description":"Identify an individual command request."},
             {"flag":"--progress","type":"boolean","description":"Emit progress as separate JSON lines on stderr."}
         ],
@@ -668,7 +671,6 @@ fn parse_argument(
         .strip_prefix("no-")
         .map_or((flag, false), |name| (name, true));
     let key = match name {
-        "clear-all" if command.operation == "save" => "clear".into(),
         "provider" if command.fields.iter().any(|field| field.name == "providers") => {
             "providers".into()
         }
@@ -770,19 +772,59 @@ fn finalize_tags(
             .ok_or_else(|| "updates must be an object".to_owned())?
             .extend(tags);
     }
-    if command.name == "tags clear" {
-        if let Some(updates) = args.get("updates") {
-            let updates = updates
-                .as_object()
-                .ok_or_else(|| "updates must be an object".to_owned())?;
-            if updates.values().any(|value| !value.is_null()) {
-                return Err("tags clear only accepts null values in updates".into());
-            }
-            if !updates.is_empty() {
-                return Ok(());
+    if let Some(flag) = args.remove("clear_all") {
+        if !flag.is_boolean() || args.get("clear").is_some_and(|v| v != &flag) {
+            return Err("Conflicting or invalid clear flags".into());
+        }
+        args.insert("clear".to_owned(), flag);
+    }
+    if args.get("clear").is_some_and(|flag| !flag.is_boolean()) {
+        return Err("clear must be a boolean".into());
+    }
+    if args.get("clear") == Some(&Value::Bool(true))
+        && (args.contains_key("updates") || args.contains_key("pictures"))
+    {
+        return Err("Cannot combine clear-all with updates, named keys or pictures".into());
+    }
+    if args.get("clear") == Some(&Value::Bool(true)) && command.operation == "editor_set" {
+        return Err("Use editor set --clear KEY to clear a specific field".into());
+    }
+    if command.name == "tags clear" || args.get("clear") == Some(&Value::Bool(true)) {
+        for key in args.keys() {
+            if !matches!(
+                key.as_str(),
+                "clear"
+                    | "selected"
+                    | "paths"
+                    | "updates"
+                    | "draft"
+                    | "keep_modified_time"
+                    | "id3v2_version"
+                    | "mp3_layers"
+                    | "skip_hardlinks"
+                    | "source_versions"
+                    | "preview_id"
+            ) {
+                return Err(format!("Unknown or incompatible tags clear input: {key}"));
             }
         }
-        args.entry("clear").or_insert(Value::Bool(true));
+        if let Some(updates) = args.get("updates") {
+            let edits = updates.as_object().ok_or("updates must be an object")?;
+            if edits.is_empty()
+                || edits
+                    .iter()
+                    .any(|(k, v)| k.trim().is_empty() || !v.is_null())
+            {
+                return Err(
+                    "Specify at least one tag with a null value for a selective clear".into(),
+                );
+            }
+            args.remove("clear");
+        } else if args.get("clear") == Some(&Value::Bool(false)) {
+            return Err("Specify which tags to clear".into());
+        } else {
+            args.insert("clear".into(), Value::Bool(true));
+        }
     }
     Ok(())
 }
@@ -815,6 +857,21 @@ fn normalize_paths(command: &Command, args: &mut Map<String, Value>) -> Result<(
                 }
             }
             _ => {}
+        }
+    }
+    if let Some(versions) = args
+        .get_mut("source_versions")
+        .and_then(Value::as_object_mut)
+    {
+        for (raw, version) in std::mem::take(versions) {
+            let mut path = Value::String(raw);
+            absolute_path(&mut path)?;
+            if versions
+                .insert(path.as_str().unwrap().to_owned(), version)
+                .is_some()
+            {
+                return Err("Duplicate source_versions path".into());
+            }
         }
     }
     for collection in ["items", "matches"] {
@@ -996,12 +1053,7 @@ mod tests {
                 .find(|row| row["command"] == name)
                 .unwrap()
         };
-        for name in [
-            "list selected",
-            "review open",
-            "rename transform",
-            "files recycle",
-        ] {
+        for name in ["list selected", "review open", "files recycle"] {
             assert_eq!(command(name)["available"], false);
             assert_eq!(command(name)["available_modes"], json!([]));
             assert!(command(name)["unavailable_reason"].is_string());
@@ -1009,6 +1061,7 @@ mod tests {
         for name in [
             "task begin",
             "rename preview",
+            "rename transform",
             "tags transform",
             "match preview",
         ] {
@@ -1024,15 +1077,6 @@ mod tests {
                 .unwrap()
                 .contains("--selected")
         );
-        assert!(
-            linux_unavailable(
-                "tags_transform_preview",
-                &json!({"operation":"traditional"})
-            )
-            .is_some()
-        );
-        assert!(
-            linux_unavailable("tags_transform_preview", &json!({"operation":"trim"})).is_none()
-        );
+        assert!(linux_unavailable("tags_transform_preview").is_none());
     }
 }

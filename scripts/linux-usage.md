@@ -27,11 +27,19 @@ state="$HOME/.local/share/riffden"
 ## Agent 与自动化
 
 - 随包提供 [Riffden Skill](skills/riffden/SKILL.md) 和[使用说明](skills/riffden/references/usage.md)。将程序绝对路径传给 Agent，或让它继承 `RIFFDEN_CLI`。
-- 使用 UTF-8 路径。Linux 自动采用独立模式。通过 `schema` 的 `available`、`available_modes` 和 `unavailable_reason` 识别本平台命令。桌面选区、播放器、Windows 回收站和 Windows NLS 简繁转换不可用。批量匹配时直接传文件路径和匹配数据。
+- 使用 UTF-8 路径。Linux 自动采用独立模式。通过 `schema` 的 `available`、`available_modes` 和 `unavailable_reason` 识别本平台命令。桌面选区、播放器和 Windows 回收站仅在 Windows 可用。简繁转换采用 OpenCC，适用于文件名、标签和译文。批量匹配时直接传文件路径和匹配数据。
 - 多步操作从 `task begin` 取得 `data.task_id`，每次业务调用带 `--task ID`。结束用 `task end ID`，中止用 `task cancel ID`。取消不会撤销已经提交的修改。用 `tags history 文件` 查看备份，按需用 `tags undo 文件` 恢复。
 - 标签修改直接写入音频。批量操作先预览，再检查返回的 `status` 和失败项。使用 `--progress` 查看进度，标准输出保留 JSON。
 - 用 `batch preview` 和 `batch apply` 逐首导入、清理或导出歌词，提取或调整封面。按 `operation_id` 运行 `batch undo ID` 可撤销标签保存和普通改名。冲突项保留，重试会跳过已经恢复的文件。独立导出的文件不会随标签撤销被删除。
 - TAK 支持 APEv2 标签读取、写入和清空。旧编码 MP3 可用 `tags redecode --original-bytes` 指定字段和原始编码进行预览。在线歌词译文通过 OpenCC 转换简繁，可在 Linux 使用。
+
+## 预览、输出与恢复
+
+- `tags preview` 可以列出写入内容与旁挂目标。提交相同参数时传 `--preview-id ID` 可验证预览。改名、标签转换和归档均须提交完整的已核对预览行。
+- 默认不覆盖旧文件。`lyrics export` 和 `cover export` 只在明确确认覆盖时使用 `--overwrite`。全清采用 `tags clear 文件 --clear-all`，注意省略字段的 `tags clear 文件` 也会全清内嵌标签。
+- `scan --no-use-preferences` 忽略已保存的筛选规则。`--skip-hardlinks` 可以跳过多硬链接音频，避免替换式写入使各路径指向不同内容。
+- `files pending` 用于核对未决写入、撤销或移动。退出码 5 时先保留所有副本。退出码 3 时检查每项的 `tag_saved` 和 `exports`。仅将回执提供的 `retry` 对象放入 `{"items":[...]}` 后传给 `batch retry --input -`。
+- Last.fm 密钥保存于用户配置目录下的 `Riffden/credentials`。目录权限为 0700，凭据权限为 0600。复制程序数据不会迁移密钥。
 
 ## 随包组件
 

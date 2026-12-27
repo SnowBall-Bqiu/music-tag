@@ -71,6 +71,8 @@ public sealed partial class MainWindow
                     if (!pictures.TryGetValue(candidate, out var picture))
                     {
                         picture = await ViewModel.Core.ExecuteAsync<Picture>("cover_download", new { url = candidate.CoverUrl });
+                        while (pictures.Count > 0 && pictures.Values.Sum(p => (long)p.Data.Length) + picture.Data.Length > 32 * 1024 * 1024)
+                            pictures.Remove(pictures.Keys.First());
                         pictures[candidate] = picture;
                     }
                     using var stream = new InMemoryRandomAccessStream();
@@ -116,6 +118,11 @@ public sealed partial class MainWindow
                     results.ItemsSource = candidates;
                     var errors = data.GetProperty("errors").EnumerateArray()
                         .Select(error => $"{error.GetProperty("provider").GetString()}: {error.GetProperty("message").GetString()}");
+                    var modes = data.GetProperty("search_modes").EnumerateObject().ToArray();
+                    var albums = modes.Where(kv => kv.Value.GetString() == "artist_albums").Select(kv => kv.Name).ToArray();
+                    if (albums.Length > 0) errors = errors.Prepend(L10n.F("以下来源检索艺术家发行的专辑封面：{0}", string.Join(", ", albums)));
+                    var fallback = modes.Where(kv => kv.Value.GetString() == "song_filter").Select(kv => kv.Name).ToArray();
+                    if (fallback.Length > 0) errors = errors.Prepend(L10n.F("以下来源从歌曲结果中筛选封面：{0}", string.Join(", ", fallback)));
                     message.Text = string.Join("\n", errors.Prepend(
                         string.Format(L10n.T("找到 {0} 张可用封面。"), candidates.Length)));
                 });
@@ -156,29 +163,18 @@ public sealed partial class MainWindow
         CoverSection.StartBringIntoView();
     });
 
+    private static string ViewedCoverFolder => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Riffden-ViewedCovers");
+    private static void CleanupViewedCovers() => ViewedCoverCache.Cleanup(ViewedCoverFolder, DateTime.UtcNow);
+
     private async void OnOpenFullCover(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
     {
         if (IsAgentActive) return;
         var picture = CoverList.SelectedItem as Picture ?? ViewModel.Pictures.FirstOrDefault();
         if (picture is null)
             throw new InvalidOperationException(L10n.T("没有可导出的封面。"));
-        string extension = picture.MimeType.ToLowerInvariant() switch
-        {
-            "image/jpeg" => ".jpg", "image/png" => ".png", "image/gif" => ".gif",
-            "image/bmp" => ".bmp", "image/webp" => ".webp",
-            _ => throw new InvalidOperationException(L10n.T("当前封面格式无法在外部查看器打开。"))
-        };
-        await ViewModel.RunAsync("正在打开原始封面…", async () =>
-        {
-            var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"Riffden-cover-{Guid.NewGuid():N}{extension}");
-            await ViewModel.Core.ExecuteAsync("cover_export", new { picture, path });
-            var file = await StorageFile.GetFileFromPathAsync(path);
-            if (!await Launcher.LaunchFileAsync(file))
-            {
-                System.IO.File.Delete(path);
-                throw new InvalidOperationException(L10n.T("Windows 未能打开图片查看器。"));
-            }
-        });
+        await ViewModel.RunAsync("正在打开原始封面…", () =>
+            ViewedCoverCache.OpenAsync(ViewedCoverFolder, ViewModel.Core, picture, async path =>
+                await Launcher.LaunchFileAsync(await StorageFile.GetFileFromPathAsync(path))));
     });
 
     private async void OnOpenTrackReference(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
@@ -187,10 +183,14 @@ public sealed partial class MainWindow
         if (!ViewModel.SingleSelection) throw new InvalidOperationException(L10n.T("请选择一首音乐。"));
         string path = ViewModel.Selection[0].Path;
         JsonElement reference = default;
+        string? invalid = null, version = null;
         if (!await ViewModel.RunAsync("正在读取在线曲目关联…", async () =>
         {
             var result = await ViewModel.Core.ExecuteAsync("track_reference", new { path });
             reference = result.GetProperty("reference");
+            version = result.GetProperty("source_version").GetString();
+            if (result.TryGetProperty("reference_error", out var error))
+                invalid = L10n.Message(error.GetString() ?? "") + "\n" + result.GetProperty("invalid_values").ToString();
         })) return;
 
         var provider = new ComboBox { Header = L10n.T("在线来源"), SelectedValuePath = "Tag", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -209,7 +209,7 @@ public sealed partial class MainWindow
             id.Text = reference.GetProperty("id").GetString() ?? "";
         }
         var resolve = new Button { Content = L10n.T("解析已保存的关联"), IsEnabled = hasReference };
-        var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var message = new TextBlock { Text = invalid ?? "", TextWrapping = TextWrapping.Wrap, MaxWidth = 480, IsTextSelectionEnabled = true };
         var content = new StackPanel { Spacing = 10, MinWidth = 360 };
         content.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 });
         foreach (var control in new UIElement[] { provider, id, resolve, message }) content.Children.Add(control);
@@ -217,7 +217,7 @@ public sealed partial class MainWindow
         {
             XamlRoot = Root.XamlRoot, Title = L10n.T("在线曲目关联"), Content = content,
             PrimaryButtonText = L10n.T("保存关联"), SecondaryButtonText = L10n.T("清除关联"),
-            CloseButtonText = L10n.T("关闭"), IsSecondaryButtonEnabled = hasReference
+            CloseButtonText = L10n.T("关闭"), IsSecondaryButtonEnabled = hasReference || invalid is not null
         };
         bool save = false, clear = false;
         void UpdateSave() => dialog.IsPrimaryButtonEnabled =
@@ -248,14 +248,14 @@ public sealed partial class MainWindow
             await ViewModel.CancelAsync();
         };
         dialog.PrimaryButtonClick += (_, _) => save = !IsAgentActive && provider.SelectedValue is string;
-        dialog.SecondaryButtonClick += (_, _) => clear = !IsAgentActive && hasReference;
+        dialog.SecondaryButtonClick += (_, _) => clear = !IsAgentActive && (hasReference || invalid is not null);
         await ShowManualAgentReviewDialogAsync(dialog);
         if (!save && !clear) return;
         if (IsAgentActive || !ViewModel.SingleSelection
             || !path.Equals(ViewModel.Selection[0].Path, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(L10n.T("音乐选区已改变，请重新打开曲目关联。"));
         ViewModel.AgentEnsureKnownState([path]);
-        var args = new { path, provider = clear ? null : provider.SelectedValue as string, id = clear ? null : id.Text };
+        var args = new { path, source_version = version, provider = clear ? null : provider.SelectedValue as string, id = clear ? null : id.Text };
         await ViewModel.RunAsync("正在保存在线曲目关联…", async () =>
         {
             var result = await ViewModel.Core.ExecuteAsync("write_track_reference", args);

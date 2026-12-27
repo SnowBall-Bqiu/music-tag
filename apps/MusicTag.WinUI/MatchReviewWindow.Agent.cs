@@ -34,6 +34,7 @@ public sealed partial class MatchReviewWindow
         valid = _session.IsCurrent(),
         dirty = _session.Dirty,
         revision = _session.TextRevision,
+        comparison_rows_created = _comparisonRowsCreated,
         can_stage = _session.CanCommit,
         current_lyrics = _session.CurrentLyrics,
         lines = _session.Rows.ToArray(),
@@ -118,7 +119,7 @@ public sealed partial class MatchReviewWindow
         var match = _session.Match;
         if (!await ConfirmAndCloseAsync(agent: true))
             throw new AgentException("review_stage", _viewModel.HasError ? _viewModel.Error : "当前歌词无法暂存。");
-        return new { path = match.Path, staged = match.HasReviewedLyrics, written = false };
+        return new { path = match.Path, staged = match.HasReviewedLyrics || match.Reviewed is not null, written = false };
     }
 
     internal void AgentReviewClose()

@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -36,6 +35,7 @@ struct Options {
     format: Option<String>,
     max_dimension: Option<u32>,
     quality: Option<u8>,
+    max_bytes: Option<usize>,
     picture_index: Option<usize>,
 }
 
@@ -63,18 +63,21 @@ impl Options {
         {
             return Err(Error::new("operation", "请选择有效的批量歌词清理操作"));
         }
-        if matches!(options.operation, Operation::CoverResize)
-            && (!matches!(
-                options.format.as_deref().unwrap_or("auto"),
-                "auto" | "jpeg" | "jpg" | "png"
-            ) || !matches!(options.max_dimension.unwrap_or(1600), 1..=16384)
-                || !matches!(options.quality.unwrap_or(90), 1..=100))
-        {
-            return Err(Error::new("cover", "封面参数无效，请检查格式、尺寸和质量"));
+        if matches!(options.operation, Operation::CoverResize) {
+            covers::ResizeRequest::parse(args)?;
         }
         Ok(options)
     }
 
+    fn key(&self, settings: &Value) -> Result<String> {
+        let policy = matches!(self.operation, Operation::CoverResize).then(|| {
+            json!({
+                "format":settings["cover_write_format"],"quality":settings["cover_write_quality"],
+                "dimension":settings["cover_max_dimension"],"bytes":settings["max_cover_bytes"]
+            })
+        });
+        Ok(serde_json::to_string(&(self, policy))?)
+    }
     fn writes_tags(&self) -> bool {
         matches!(
             self.operation,
@@ -116,13 +119,13 @@ enum Work {
 
 pub fn preview(root: &Path, args: &Value, cancelled: &AtomicBool) -> Result<Value> {
     let options = Options::read(args)?;
-    let options_key = serde_json::to_string(&options)?;
+    let settings = crate::settings::read(root)?;
+    let options_key = options.key(&settings)?;
     let paths: Vec<String> = serde_json::from_value(args["paths"].clone())?;
     let progress = progress::Scope::new("media_batch_preview", Some(paths.len()));
     let mut items = Vec::new();
     let mut failed = Vec::new();
     let mut seen = HashSet::new();
-    let settings = crate::settings::read(root)?;
     for raw in paths {
         if cancelled.load(Ordering::Relaxed) {
             break;
@@ -161,7 +164,8 @@ pub fn preview(root: &Path, args: &Value, cancelled: &AtomicBool) -> Result<Valu
 
 pub fn apply(root: &Path, args: &Value, cancelled: &AtomicBool) -> Result<Value> {
     let options = Options::read(args)?;
-    let options_key = serde_json::to_string(&options)?;
+    let settings = crate::settings::read(root)?;
+    let options_key = options.key(&settings)?;
     let approved: Vec<PreviewItem> = serde_json::from_value(args["items"].clone())?;
     let mut seen = HashSet::new();
     let mut outputs = HashSet::new();
@@ -180,11 +184,11 @@ pub fn apply(root: &Path, args: &Value, cancelled: &AtomicBool) -> Result<Value>
     } else {
         None
     };
-    let settings = crate::settings::read(root)?;
     let progress = progress::Scope::new("media_batch_apply", Some(approved.len()));
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
     let mut uncertain = Vec::new();
+    let mut interrupted = Vec::new();
     for item in approved {
         if cancelled.load(Ordering::Relaxed) {
             break;
@@ -204,11 +208,15 @@ pub fn apply(root: &Path, args: &Value, cancelled: &AtomicBool) -> Result<Value>
                     ("succeeded", &mut succeeded),
                     ("failed", &mut failed),
                     ("uncertain", &mut uncertain),
+                    ("interrupted", &mut interrupted),
                 ] {
                     bucket.extend(result[key].as_array().into_iter().flatten().cloned());
                 }
             }
-            Err(error) if error.code == "cancelled" => break,
+            Err(error) if error.code == "cancelled" => {
+                interrupted.push(json!({"path":item.path,"code":"cancelled","phase":"preparing"}));
+                break;
+            }
             Err(error) => failed.push(failure(&item.path, error)),
         }
     }
@@ -217,6 +225,7 @@ pub fn apply(root: &Path, args: &Value, cancelled: &AtomicBool) -> Result<Value>
         "succeeded":succeeded,
         "failed":failed,
         "uncertain":uncertain,
+        "interrupted":interrupted,
         "cancelled":cancelled.load(Ordering::Relaxed)
     }))
 }
@@ -258,8 +267,16 @@ fn prepare(
                     *text = lyrics::transform(text, operation, &Value::Null)?;
                 }
             }
+            if next.iter().all(|line| line.trim().is_empty()) {
+                return Err(Error::new(
+                    "empty_lyrics",
+                    "清理后歌词为空，已跳过。若需删除请明确清除歌词字段",
+                ));
+            }
             item.details = json!({
-                "changed":original != next,
+                "original_length":original.iter().map(String::len).sum::<usize>(),
+                "new_length":next.iter().map(String::len).sum::<usize>(),
+                "changed":original != next,"deletes":false,
                 "lyrics_preview":next[0].chars().take(240).collect::<String>()
             });
             Work::Lyrics(next)
@@ -268,14 +285,18 @@ fn prepare(
             let source = matching_lrc(&path, options.folder(&path)?)?;
             let _guard = files::read_guard(&source)?;
             let source_version = files::preview_version(&source)?;
-            let text = match options.encoding.as_deref() {
-                Some(label) if label != "auto" => lyrics::import_with_encoding(&source, label)?,
-                _ => lyrics::import(&source)?,
-            };
+            let decoded = lyrics::import(&source, options.encoding.as_deref())?;
+            let text = decoded.text;
+            if text.trim().is_empty() {
+                return Err(Error::new(
+                    "empty_lyrics",
+                    "配套歌词为空，已跳过并保留原有歌词",
+                ));
+            }
             ensure_fresh(&source, &source_version)?;
             item.sidecar = Some(files::display(&source));
             item.sidecar_version = Some(source_version);
-            item.details = json!({"lyrics_preview":text.chars().take(240).collect::<String>()});
+            item.details = json!({"encoding":decoded.encoding,"confidence":decoded.confidence,"requires_confirmation":decoded.requires_confirmation,"candidates":decoded.candidates,"suspicious_lines":decoded.suspicious_lines,"warnings":decoded.warnings,"deletes":false,"original_length":audio.tags.get("LYRICS").map(|v|v.iter().map(String::len).sum::<usize>()).unwrap_or(0),"new_length":text.len(),"lyrics_preview":text.chars().take(240).collect::<String>()});
             Work::Lyrics(vec![text])
         }
         Operation::LyricsExport => {
@@ -296,7 +317,7 @@ fn prepare(
             let selected = selected_pictures(&audio, options.picture_index)?;
             let mut files = Vec::with_capacity(selected.len());
             for (index, picture) in selected {
-                let extension = cover_extension(&picture.mime_type)?;
+                let extension = crate::exports::image_extension(&picture.data)?;
                 let suffix = if audio.pictures.len() == 1 {
                     String::new()
                 } else {
@@ -313,16 +334,35 @@ fn prepare(
         Operation::CoverResize => {
             let selected = selected_pictures(&audio, options.picture_index)?;
             let mut replacements = Vec::with_capacity(selected.len());
+            let mut details = Vec::new();
+            let max_dimension = options
+                .max_dimension
+                .unwrap_or(16384)
+                .min(settings["cover_max_dimension"].as_u64().unwrap_or(1600) as u32);
+            let format = options
+                .format
+                .as_deref()
+                .filter(|v| *v != "auto")
+                .or_else(|| settings["cover_write_format"].as_str())
+                .unwrap_or("auto");
+            let quality = options
+                .quality
+                .unwrap_or_else(|| settings["cover_write_quality"].as_u64().unwrap_or(90) as u8);
+            let max_bytes = [
+                options.max_bytes.unwrap_or(0),
+                settings["max_cover_bytes"].as_u64().unwrap_or(0) as usize,
+            ]
+            .into_iter()
+            .filter(|n| *n > 0)
+            .min()
+            .unwrap_or(0);
             for (index, picture) in selected {
-                let resized = covers::resize(
-                    picture,
-                    options.max_dimension.unwrap_or(1600),
-                    options.format.as_deref().unwrap_or("auto"),
-                    options.quality.unwrap_or(90),
-                )?;
+                let resized =
+                    covers::resize_with_limit(picture, max_dimension, format, quality, max_bytes)?;
+                details.push(covers::details(&resized, index)?);
                 replacements.push((index, resized));
             }
-            item.details = json!({"changed_pictures":replacements.len()});
+            item.details = json!({"changed_pictures":replacements.len(),"pictures":details,"max_dimension":max_dimension,"format":format,"quality":quality,"max_bytes":max_bytes});
             let mut pictures = audio.pictures;
             for (index, replacement) in replacements {
                 pictures[index] = replacement;
@@ -356,6 +396,12 @@ fn apply_item(
         ensure_fresh(Path::new(sidecar), version)?;
     }
     let (fresh, work) = prepare(root, path, options, options_key, settings)?;
+    if fresh.details["requires_confirmation"] == true {
+        return Err(Error::new(
+            "encoding",
+            "自动检测结果不确定，请指定编码后重新预览和导入",
+        ));
+    }
     if fresh != *approved {
         return Err(Error::new("stale_preview", "预览内容已变化，请重新预览"));
     }
@@ -366,6 +412,10 @@ fn apply_item(
         paths: vec![fresh.path.clone()],
         updates: BTreeMap::new(),
         pictures: None,
+        intent: crate::files::SaveIntent {
+            prepared: true,
+            ..Default::default()
+        },
         clear: false,
         id3v2_version: None,
         keep_modified_time: None,
@@ -448,17 +498,6 @@ fn selected_pictures(audio: &AudioFile, index: Option<usize>) -> Result<Vec<(usi
     Ok(selected)
 }
 
-fn cover_extension(mime: &str) -> Result<&'static str> {
-    match mime {
-        "image/jpeg" => Ok("jpg"),
-        "image/png" => Ok("png"),
-        "image/gif" => Ok("gif"),
-        "image/webp" => Ok("webp"),
-        "image/bmp" => Ok("bmp"),
-        _ => Err(Error::new("cover", "封面格式不受支持")),
-    }
-}
-
 fn output_path(audio: &Path, directory: &Path, suffix: &str, extension: &str) -> Result<PathBuf> {
     let mut name = audio
         .file_stem()
@@ -517,7 +556,7 @@ fn export_outputs(root: &Path, path: &str, outputs: Vec<Output>, cancelled: &Ato
     }
     if committed == 0 {
         if failures == 0 {
-            return json!({});
+            return json!({"interrupted":[{"path":path,"code":"cancelled","phase":"export","exports":exports}]});
         }
         return json!({"failed":[{"path":path,"code":"media_export","message":"没有输出文件保存成功","exports":exports}]});
     }
@@ -525,21 +564,14 @@ fn export_outputs(root: &Path, path: &str, outputs: Vec<Output>, cancelled: &Ato
 }
 
 fn publish(root: &Path, output: &Output, cancelled: &AtomicBool) -> Result<()> {
-    let target = &output.path;
-    files::ensure_no_pending_move(root, target)?;
-    let temp = files::sibling_temp(target);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let staging = files::Temporary(temp);
-    let written = file.write_all(&output.data).and_then(|()| file.sync_all());
-    drop(file);
-    written?;
-    if cancelled.load(Ordering::Relaxed) {
-        return Err(Error::new("cancelled", "任务已取消"));
-    }
-    files::move_without_replace(&staging.0, target)
+    crate::exports::publish(
+        root,
+        &output.path,
+        &output.data,
+        output.field == "COVER",
+        false,
+        Some(cancelled),
+    )
 }
 
 fn failure(path: &str, error: Error) -> Value {

@@ -6,6 +6,34 @@ namespace MusicTag.WinUI;
 
 public sealed partial class MainWindow
 {
+    private static ListView MovePreviewList(object rows)
+    {
+        return new ListView {
+            ItemsSource = rows, Height = 300, SelectionMode = ListViewSelectionMode.None,
+            ItemTemplate = (DataTemplate)XamlReader.Load("""
+                <DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>
+                    <Grid ColumnSpacing='8' Padding='2,6'>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions>
+                        <CheckBox IsChecked='{Binding Selected,Mode=TwoWay}' IsEnabled='{Binding CanApply}' AutomationProperties.Name='{Binding From}'/>
+                        <StackPanel Grid.Column='1'>
+                            <TextBlock Text='{Binding From}' TextWrapping='Wrap' FontSize='12'/>
+                            <TextBlock Text='{Binding To}' TextWrapping='Wrap' FontWeight='SemiBold'/>
+                            <TextBlock Text='{Binding SidecarDisplay}' FontSize='12' TextWrapping='Wrap'/>
+                            <TextBlock Text='{Binding Error}' TextWrapping='Wrap'/>
+                        </StackPanel>
+                    </Grid>
+                </DataTemplate>
+                """)
+        };
+    }
+
+    private Action ObserveRenameItems(ContentDialog dialog)
+    {
+        void Update() => dialog.IsPrimaryButtonEnabled = ViewModel.IsIdle && !ViewModel.HasError
+            && ViewModel.RenameItems.Any(i => i.Selected && i.CanApply);
+        return ObserveDialogItems(ViewModel.RenameItems, (_, _) => Update(), Update);
+    }
+
     private async void OnOrganizeFiles(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.HasSelection) { ViewModel.Error = "请选择需要归档的音乐。"; return; }
@@ -16,11 +44,11 @@ public sealed partial class MainWindow
         var pattern = new TextBox { Header = L10n.T("目录与文件名模板"), Text = "{albumartist}/{album}/{track} - {title}" };
         var sidecars = new CheckBox { Content = L10n.T("同步移动同名歌词与图片"), IsChecked = true };
         var preview = new Button { Content = L10n.T("生成归档预览") };
-        var list = new ListView { ItemsSource = ViewModel.OrganizeItems, Height = 300 };
-        list.ItemTemplate = (DataTemplate)XamlReader.Load("<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid ColumnSpacing='8' Padding='2,6'><Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions><CheckBox IsChecked='{Binding Selected,Mode=TwoWay}' IsEnabled='{Binding CanApply}'/><StackPanel Grid.Column='1'><TextBlock Text='{Binding From}' TextWrapping='Wrap' FontSize='12'/><TextBlock Text='{Binding To}' TextWrapping='Wrap' FontWeight='SemiBold'/><TextBlock Text='{Binding Error}' TextWrapping='Wrap'/></StackPanel></Grid></DataTemplate>");
+        var list = MovePreviewList(ViewModel.OrganizeItems);
+        var notice = new TextBlock { Text = L10n.T("目录归档不支持批量撤销。请核对音频和旁挂文件的全部目标路径。"), TextWrapping = TextWrapping.Wrap };
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 680 };
         var content = new StackPanel { Spacing = 10, MinWidth = 0 };
-        foreach (UIElement item in new UIElement[] { destination, choose, pattern, sidecars, preview, list, message }) content.Children.Add(item);
+        foreach (UIElement item in new UIElement[] { destination, choose, pattern, sidecars, notice, preview, list, message }) content.Children.Add(item);
         var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("按标签整理到目录"), Content = scroll, PrimaryButtonText = L10n.T("移动勾选文件"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
         var detachLayout = ConfigureScrollableDialogLayout(dialog, scroll);
@@ -58,15 +86,40 @@ public sealed partial class MainWindow
         finally { detachItems(); detachLayout(); ViewModel.InvalidateOrganizePreview(); }
     }
 
+    private void OnResumeNaming(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.FilenameWorkspace == "rename") OnOpenRename(sender, e);
+        else OnFilenameTags(sender, e);
+    }
+
     private async void OnFilenameTags(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.HasSelection) { ViewModel.Error = "请选择音乐文件。"; return; }
         if (ViewModel.IsDirty && !await ConfirmDiscardAsync()) return;
-        var pattern = new TextBox { Header = L10n.T("文件名模板 / 正则表达式"), Text = ViewModel.FilenameTagsPattern };
+        var template = new TextBox { Header = L10n.T("文件名模板"), Text = ViewModel.FilenameTagsTemplate };
+        var expression = new TextBox { Header = L10n.T("正则表达式"), Text = ViewModel.FilenameTagsExpression };
         var regex = new CheckBox { Content = L10n.T("使用正则表达式"), IsChecked = ViewModel.FilenameTagsRegex };
         var groups = new TextBox { Header = L10n.T("正则捕获组映射（每行一项，如 1=TRACKNUMBER）"), Text = ViewModel.FilenameTagsGroups, AcceptsReturn = true, Height = 90 };
         var help = new TextBlock { Text = L10n.T("模板支持 {title} {artist} {album} {track} {disc} {year} {genre} {albumartist} {comment}，匹配不包含扩展名的完整文件名。正则可用编号或命名捕获组。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 660, Opacity = 0.7 };
-        await ShowTagPreviewDialogAsync("从文件名提取标签", [pattern, regex, groups, help], async () =>
+        void RefreshPage()
+        {
+            bool useRegex = regex.IsChecked == true;
+            template.Visibility = useRegex ? Visibility.Collapsed : Visibility.Visible;
+            expression.Visibility = groups.Visibility = useRegex ? Visibility.Visible : Visibility.Collapsed;
+        }
+        regex.Checked += (_, _) => RefreshPage();
+        regex.Unchecked += (_, _) => RefreshPage();
+        RefreshPage();
+        void Capture()
+        {
+            ViewModel.FilenameTagsRegex = regex.IsChecked == true;
+            ViewModel.FilenameWorkspace = ViewModel.FilenameTagsRegex ? "regex" : "template";
+            ViewModel.FilenameTagsTemplate = template.Text;
+            ViewModel.FilenameTagsExpression = expression.Text;
+            ViewModel.FilenameTagsPattern = ViewModel.FilenameTagsRegex ? expression.Text : template.Text;
+            ViewModel.FilenameTagsGroups = groups.Text;
+        }
+        await ShowTagPreviewDialogAsync("从文件名提取标签", [regex, template, expression, groups, help], async () =>
         {
             var map = new Dictionary<string, string>();
             foreach (string line in groups.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -74,11 +127,11 @@ public sealed partial class MainWindow
                 string[] pair = line.Split('=', 2, StringSplitOptions.TrimEntries);
                 if (pair.Length == 2) map[pair[0]] = pair[1].ToUpperInvariant();
             }
-            ViewModel.FilenameTagsPattern = pattern.Text;
-            ViewModel.FilenameTagsRegex = regex.IsChecked == true;
-            ViewModel.FilenameTagsGroups = groups.Text;
-            await ViewModel.PreviewFilenameTagsAsync(pattern.Text, regex.IsChecked == true, map);
+            Capture();
+            await ViewModel.PreviewFilenameTagsAsync(ViewModel.FilenameTagsPattern, ViewModel.FilenameTagsRegex, map);
         });
+        Capture();
+        await ViewModel.RememberNamingToolAsync();
     }
 
     private async void OnTagTextTools(object sender, RoutedEventArgs e)
@@ -133,12 +186,13 @@ public sealed partial class MainWindow
         var operation = new ComboBox { Header = L10n.T("文件名转换方向"), HorizontalAlignment = HorizontalAlignment.Stretch };
         operation.Items.Add(L10n.T("繁体转简体")); operation.Items.Add(L10n.T("简体转繁体")); operation.SelectedIndex = 0;
         var preview = new Button { Content = L10n.T("生成预览") };
-        var list = new ListView { ItemsSource = ViewModel.RenameItems, DisplayMemberPath = "Display", Height = 300 };
+        var list = MovePreviewList(ViewModel.RenameItems);
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var content = new StackPanel { Spacing = 12, MinWidth = 0 }; content.Children.Add(operation); content.Children.Add(preview); content.Children.Add(list); content.Children.Add(message);
         var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("文件名简繁转换"), Content = scroll, PrimaryButtonText = L10n.T("应用重命名"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
         var detachLayout = ConfigureScrollableDialogLayout(dialog, scroll);
+        var detachItems = ObserveRenameItems(dialog);
         operation.SelectionChanged += (_, _) => { ViewModel.InvalidateRenamePreview(); dialog.IsPrimaryButtonEnabled = false; };
         preview.Click += async (_, _) =>
         {
@@ -146,7 +200,7 @@ public sealed partial class MainWindow
             dialog.IsPrimaryButtonEnabled = false;
             await ViewModel.PreviewFilenameTransformAsync(operation.SelectedIndex == 0 ? "simplified" : "traditional");
             message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
-            dialog.IsPrimaryButtonEnabled = !ViewModel.HasError && ViewModel.IsIdle && ViewModel.RenameItems.Any(i => i.CanApply);
+            dialog.IsPrimaryButtonEnabled = !ViewModel.HasError && ViewModel.IsIdle && ViewModel.RenameItems.Any(i => i.Selected && i.CanApply);
             preview.IsEnabled = operation.IsEnabled = true;
         };
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -161,7 +215,7 @@ public sealed partial class MainWindow
         };
         dialog.Closing += async (_, args) => { if (ViewModel.IsBusy) { args.Cancel = true; await ViewModel.CancelAsync(); } };
         try { await dialog.ShowAsync(); }
-        finally { detachLayout(); ViewModel.InvalidateRenamePreview(); }
+        finally { detachItems(); detachLayout(); ViewModel.InvalidateRenamePreview(); }
     }
 
     private async Task ShowTagPreviewDialogAsync(string title, UIElement[] options, Func<Task> previewAction)

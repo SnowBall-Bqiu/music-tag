@@ -10,7 +10,22 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$destination = if ($PackageDirectory) { [IO.Path]::GetFullPath($PackageDirectory) } else { Join-Path $repoRoot 'dist/MusicTag' }
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'Cargo.toml')
+$version = [regex]::Match($manifest, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"').Groups[1].Value
+if (!$version) { throw 'Missing Cargo workspace version' }
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+$name = "Riffden-$version-win-x64-$Configuration-$stamp"
+$destination = if ($PackageDirectory) { [IO.Path]::GetFullPath($PackageDirectory) } else { Join-Path $repoRoot "dist/releases/$name" }
+if (Test-Path -LiteralPath $destination) {
+    $target = Get-Item -Force -LiteralPath $destination
+    if (!$target.PSIsContainer -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-ChildItem -Force -LiteralPath $destination | Select-Object -First 1)) {
+        throw "PackageDirectory must be a new or empty directory. Keep your installed copy separate: $destination"
+    }
+}
+if ((Test-Path -LiteralPath "$destination.zip") -or (Test-Path -LiteralPath "$destination.zip.sha256")) {
+    throw "Refusing to overwrite an earlier release: $destination.zip"
+}
 $nativeDll = Join-Path $repoRoot ".build/native/$Configuration/music_tag_native.dll"
 $cargoTarget = Join-Path $repoRoot 'target'
 
@@ -41,8 +56,9 @@ try {
     if (-not $SkipUI) {
         $publish = @('publish', 'apps/MusicTag.WinUI/MusicTag.WinUI.csproj', '-c', $Configuration,
             '-r', 'win-x64', '--self-contained', 'true', '-p:Platform=x64',
-            '-p:WindowsAppSDKSelfContained=true', '-p:PublishSingleFile=false', '-o', $destination)
+            '-p:WindowsAppSDKSelfContained=true', '-p:PublishSingleFile=false', '-p:DebugType=None', '-p:DebugSymbols=false', '-o', $destination)
         if ($Offline) { $publish += '--no-restore' }
+        else { $publish += '-p:RestoreLockedMode=true' }
         Invoke-Checked 'dotnet' $publish
         if (-not (Test-Path -LiteralPath (Join-Path $destination 'MusicTag.WinUI.exe'))) {
             throw 'WinUI publish did not produce MusicTag.WinUI.exe.'
@@ -83,6 +99,9 @@ try {
         else { Write-Warning 'VC redistributable CRT folder was not found. Install the Microsoft Visual C++ x64 Redistributable on the target PC.' }
     }
 
+    $utfcppLicenses = Join-Path $destination 'licenses/utfcpp'
+    $null = New-Item -ItemType Directory -Force -Path $utfcppLicenses
+    Copy-Item -LiteralPath (Join-Path $repoRoot '.build/deps/taglib-2.3.2/3rdparty/utfcpp/LICENSE') -Destination $utfcppLicenses
     $taglibLicenses = Join-Path $destination 'licenses/TagLib'
     $zlibLicenses = Join-Path $destination 'licenses/zlib'
     $openccLicenses = Join-Path $destination 'licenses/OpenCC'
@@ -93,17 +112,30 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot '.build/deps/zlib-1.3.2/LICENSE') -Destination $zlibLicenses -Force
     Get-ChildItem -LiteralPath (Join-Path $repoRoot 'crates/music-tag-core/licenses/opencc-fmmseg') -File |
         Copy-Item -Destination $openccLicenses -Force
-    @'
-Third-party components
-
-TagLib 2.3.2: https://taglib.org/releases/taglib-2.3.2.tar.gz
-Dual licensed under LGPL 2.1 and Mozilla Public License 1.1; both license texts are in licenses/TagLib.
-zlib 1.3.2: https://zlib.net/zlib-1.3.2.tar.gz
-zlib license text is in licenses/zlib/LICENSE.
-The application links these libraries through music_tag_native.dll.
-The corresponding bridge source and reproducible build scripts are in native/taglib-bridge and scripts.
-OpenCC dictionaries, opencc-fmmseg and related notices are in licenses/OpenCC.
-'@ | Set-Content -LiteralPath (Join-Path $destination 'THIRD-PARTY-NOTICES.txt') -Encoding utf8
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $destination
+    if (-not $SkipUI) {
+        $info = (Get-Item -LiteralPath (Join-Path $destination 'MusicTag.WinUI.exe')).VersionInfo
+        if ($info.FileVersion -ne "$version.0" -or ($info.ProductVersion -split '\+')[0] -ne $version) {
+            throw "Unexpected WinUI version: $($info.FileVersion) $($info.ProductVersion), expected $version"
+        }
+    }
+    # Include resolved dependency names, versions and upstream license expressions.
+    # Exclude local crate paths and any environment-specific registry paths.
+    $tree = & cargo tree --workspace --locked --offline --edges normal --prefix none --format '{p} | {l}'
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to generate the dependency inventory' }
+    $inventory = @('Rust dependencies (including proc macros)')
+    $inventory += @($tree | Where-Object { $_ -notmatch '^music-tag-' } |
+        ForEach-Object { $_ -replace ' \(\*\)$','' } | Sort-Object -Unique)
+    if (-not $SkipUI) {
+        $inventory += '', 'Windows desktop packages (NuGet)', '.NET 10 self-contained win-x64', 'Microsoft Visual C++ x64 CRT'
+        $nugetLock = (Get-Content -LiteralPath 'apps/MusicTag.WinUI/packages.lock.json' -Raw | ConvertFrom-Json).dependencies
+        $inventory += @($nugetLock.PSObject.Properties | ForEach-Object {
+            $_.Value.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value.resolved)" }
+        } | Sort-Object -Unique)
+    }
+    if ($inventory -match '[A-Za-z]:[\\/]') { throw 'Local path in dependency inventory' }
+    [IO.File]::WriteAllLines((Join-Path $destination 'DEPENDENCIES.txt'),[string[]]$inventory,[Text.UTF8Encoding]::new($false))
+    & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $destination
     Write-Host "Portable build ready: $destination"
 } finally {
     Pop-Location

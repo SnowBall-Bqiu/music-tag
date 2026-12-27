@@ -38,10 +38,11 @@ public sealed class MatchReviewSource : ObservableObject
     public List<string> Warnings { get; internal set; } = [];
 }
 
-/// <summary>A detached, read-only-file review. Only CommitMatchReview can stage its lyrics.</summary>
+/// <summary>A detached, read-only-file review. Only CommitMatchReview can stage its contents.</summary>
 public sealed class MatchReviewSession : ObservableObject
 {
     internal BatchMatch Match { get; init; } = null!;
+    internal OnlinePreviewResponse? Prepared { get; init; }
     internal long MatchRevision { get; init; }
     internal string CandidateSnapshot { get; init; } = "";
     internal OnlineApplicationOptions SourceOptions { get; init; } = new();
@@ -62,8 +63,8 @@ public sealed class MatchReviewSession : ObservableObject
     public List<Picture> PreparedPictures { get; init; } = [];
     public List<OnlineExport> Exports { get; init; } = [];
     public ObservableCollection<string> Warnings { get; } = [];
-    public ObservableCollection<MatchReviewLyricLine> Rows { get; } = [];
-    public ObservableCollection<MatchReviewLyricLine> SourceRows { get; } = [];
+    public ResettableRows<MatchReviewLyricLine> Rows { get; } = [];
+    public ResettableRows<MatchReviewLyricLine> SourceRows { get; } = [];
     public ObservableCollection<MatchReviewSource> Sources { get; } = [];
     public string FinalLyrics { get; init; } = "";
     private string _initialLyrics = "";
@@ -95,7 +96,7 @@ public sealed class MatchReviewSession : ObservableObject
         {
             if (!SetProperty(ref _selectedSource, value)) return;
             SourceRevision++;
-            SourceRows.Clear();
+            if (SourceRows.Count != 0) SourceRows.Clear();
             OnPropertyChanged(nameof(SourceLyrics));
         }
     }
@@ -126,7 +127,7 @@ public sealed class MatchReviewSession : ObservableObject
         TextRevision++;
         RefreshLyricComparison();
         // A previous timeline must never identify rows in newly edited text.
-        Rows.Clear();
+        if (Rows.Count != 0) Rows.Clear();
         OnPropertyChanged(nameof(CurrentLyrics)); OnPropertyChanged(nameof(Dirty)); OnPropertyChanged(nameof(LyricsChanged));
         OnPropertyChanged(nameof(CanUndo)); OnPropertyChanged(nameof(CanCommit));
     }

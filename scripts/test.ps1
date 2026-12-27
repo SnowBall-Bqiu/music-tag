@@ -21,8 +21,11 @@ function Invoke-Checked {
 $priorNativePath = $env:MUSIC_TAG_NATIVE_PATH
 $priorTagLibFixtures = $env:MUSIC_TAG_TAGLIB_FIXTURES
 $priorUserFixtures = $env:MUSIC_TAG_USER_FIXTURES
+$priorCredentials = $env:RIFFDEN_CREDENTIAL_DIR
+$env:RIFFDEN_CREDENTIAL_DIR = Join-Path $repoRoot ('.build/test-credentials-' + [guid]::NewGuid().ToString('N'))
 Push-Location -LiteralPath $repoRoot
 try {
+    if ($Online -and $Offline) { throw 'Run optional live checks separately from the offline suite.' }
     if ($SkipNative -and $TestFilesDirectory) {
         throw '-TestFilesDirectory requires native regression tests; omit -SkipNative.'
     }
@@ -47,6 +50,10 @@ try {
         if ($Offline) { $nativeTests += '--offline' }
         $nativeTests += @('--', '--ignored')
         Invoke-Checked 'cargo' $nativeTests
+        $cacheTests = @('test', '-p', 'music-tag-taglib', '--lib', '--locked')
+        if ($Offline) { $cacheTests += '--offline' }
+        $cacheTests += @('--', 'reuses_validated_library_across_threads', '--ignored')
+        Invoke-Checked 'cargo' $cacheTests
 
         $coreNativeTests = @('test', '-p', 'music-tag-core', '--test', 'workflows', '--test', 'local_sources_removed', '--test', 'online_application', '--test', 'lyrics_review', '--test', 'cli', '--locked')
         if ($Offline) { $coreNativeTests += '--offline' }
@@ -78,7 +85,7 @@ try {
     }
     if (-not $SkipUI) {
         # Exercise the real import call layer without opening a WinUI window.
-        & (Join-Path $PSScriptRoot 'test-import-regression.ps1')
+        & (Join-Path $PSScriptRoot 'test-import-regression.ps1') -NoRestore:$Offline
         $ui = @('build', 'apps/MusicTag.WinUI/MusicTag.WinUI.csproj', '-c', 'Release', '-p:Platform=x64')
         if ($Offline) { $ui += '--no-restore' }
         Invoke-Checked 'dotnet' $ui
@@ -88,5 +95,6 @@ try {
     $env:MUSIC_TAG_NATIVE_PATH = $priorNativePath
     $env:MUSIC_TAG_TAGLIB_FIXTURES = $priorTagLibFixtures
     $env:MUSIC_TAG_USER_FIXTURES = $priorUserFixtures
+    $env:RIFFDEN_CREDENTIAL_DIR = $priorCredentials
     Pop-Location
 }

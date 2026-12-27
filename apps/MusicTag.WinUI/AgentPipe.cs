@@ -82,7 +82,7 @@ internal sealed class AgentPipe : IDisposable
             await pipe.ReadExactlyAsync(bytes, readDeadline.Token);
             var request = JsonSerializer.Deserialize<AgentRequest>(bytes, Options);
             if (request is null || request.Protocol != 1 || string.IsNullOrWhiteSpace(request.Command) ||
-                string.IsNullOrWhiteSpace(request.RequestId) || request.Args is null)
+                string.IsNullOrWhiteSpace(request.RequestId) || request.RequestId.Length > 128 || request.RequestId.Any(char.IsControl) || request.Args is null)
             {
                 await WriteAsync(pipe, Failure("protocol", "无效的 Riffden 请求。"), shutdown);
                 return;
@@ -107,7 +107,7 @@ internal sealed class AgentPipe : IDisposable
         catch (OperationCanceledException) { }
     }
 
-    public static object Failure(string code, string message) => new { ok = false, error = new { code, message } };
+    public static object Failure(string code, string message) => new { ok = false, error = new { code, message = L10n.T(message) } };
 
     private static async Task WriteAsync(Stream pipe, object response, CancellationToken shutdown)
     {

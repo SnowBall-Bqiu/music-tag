@@ -78,7 +78,15 @@ Invoke-Checked $cmake @('--install', $zlibBuild, '--config', $Configuration)
 Invoke-Checked $cmake @('-S', $taglibSource, '-B', $taglibBuild, '-G', $generator, '-A', 'x64',
     '-DBUILD_SHARED_LIBS=OFF', '-DBUILD_TESTING=OFF', '-DBUILD_EXAMPLES=OFF', '-DBUILD_BINDINGS=OFF',
     '-DWITH_ZLIB=ON', '-DZLIB_USE_STATIC_LIBS=ON', "-DZLIB_ROOT=$zlibInstall", "-DCMAKE_INSTALL_PREFIX=$taglibInstall")
-Invoke-Checked $cmake @('--build', $taglibBuild, '--config', $Configuration, '--parallel', "$Jobs")
+# Upstream TagLib sources contain UTF-8 comments. Keep the flags from the user
+# and the VS generator, and restore the compiler environment after this build.
+$oldCl = $env:CL
+try {
+    $env:CL = "$oldCl /source-charset:utf-8"
+    Invoke-Checked $cmake @('--build', $taglibBuild, '--config', $Configuration, '--parallel', "$Jobs")
+} finally {
+    $env:CL = $oldCl
+}
 Invoke-Checked $cmake @('--install', $taglibBuild, '--config', $Configuration)
 
 Invoke-Checked $cmake @('-S', (Join-Path $repoRoot 'native/taglib-bridge'), '-B', $nativeBuild,

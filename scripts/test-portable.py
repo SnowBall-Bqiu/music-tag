@@ -8,6 +8,8 @@ import tempfile
 import wave
 import zlib
 
+import receipt_schema
+
 
 def png(color):
     def chunk(kind, data):
@@ -19,6 +21,9 @@ def png(color):
 
 
 def test_release(work, exe, tak_fixture, mp3_fixture):
+    specs = {}
+    checked = set()
+
     def run(*args, payload=None, code=0):
         command = [exe, "--mode", "headless", "--data-dir", work / "状态", *args]
         if payload is not None:
@@ -27,9 +32,13 @@ def test_release(work, exe, tak_fixture, mp3_fixture):
                                 capture_output=True, encoding="utf-8", timeout=30)
         assert result.returncode == code, (args, result.returncode, result.stdout[:1000], result.stderr[:300])
         reply = json.loads(result.stdout)
+        if specs:
+            name = args[0] if args[0] in specs else " ".join(args[:2])
+            receipt_schema.validate(specs[name], reply, checked)
         return reply.get("data", reply)
 
     schema = run("schema")["commands"]
+    specs = receipt_schema.catalog(schema)
     print("Commands", len(schema), "available", sum(c.get("available", True) for c in schema), flush=True)
     for name in ("batch apply", "rename apply", "online reference-resolve", "cover search", "tags redecode"):
         assert next(c.get("available", True) for c in schema if c["command"] == name)
@@ -208,6 +217,7 @@ def test_release(work, exe, tak_fixture, mp3_fixture):
     run("tags", "apply", payload={"items": items})
     tags = run("tags", "read", mp3)["tags"]
     assert tags["TITLE"] == ["启航"] and tags["ARTIST"] == ["Artist"]
+    receipt_schema.report(checked)
     print("PASS TAK tags, artwork, encoded payload, malformed inputs and MP3 original-byte repair")
 
 

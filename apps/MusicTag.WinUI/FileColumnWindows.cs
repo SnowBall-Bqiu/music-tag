@@ -9,19 +9,7 @@ namespace MusicTag.WinUI;
 public sealed partial class MainWindow
 {
     private static readonly (string Key, string Title, string Property, int Width)[] FileColumns =
-    [
-        ("title", "标题 / 文件名", "Title", 235), ("name", "文件名", "Name", 220),
-        ("artist", "艺术家", "Artist", 150), ("album", "专辑", "Album", 180),
-        ("albumartist", "专辑艺术家", "AlbumArtist", 150), ("year", "年份", "Year", 80),
-        ("track", "音轨", "Track", 70), ("disc", "碟号", "Disc", 70), ("genre", "流派", "Genre", 110),
-        ("duration", "时长", "Duration", 75), ("format", "格式", "Format", 85),
-        ("bitrate", "比特率", "BitrateText", 100), ("sample_rate", "采样率", "SampleRateText", 110),
-        ("directory", "目录", "Directory", 300), ("tag_formats", "标签类型", "TagFormatsText", 130),
-        ("composer", "作曲", "Composer", 140), ("lyricist", "作词", "Lyricist", 140),
-        ("comment", "备注", "Comment", 175), ("has_picture", "有无封面", "PictureText", 96),
-        ("lyrics", "歌词", "LyricsText", 220), ("bits_per_sample", "位深", "BitsText", 70),
-        ("channels", "声道", "ChannelsText", 70), ("modified", "修改时间", "ModifiedText", 165)
-    ];
+        FileColumnSchema.All.Select(c => (c.Key, c.Title, c.Property, c.Width)).ToArray();
 
     private void BuildFileColumns()
     {

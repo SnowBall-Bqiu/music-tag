@@ -24,7 +24,7 @@ public sealed partial class MatchReviewWindow : Window
     private readonly MainViewModel _viewModel;
     private readonly MatchReviewSession _session;
     private readonly AppWindow _appWindow;
-    private readonly ObservableCollection<ReviewPlaybackLine> _playbackRows = [];
+    private readonly ResettableRows<ReviewPlaybackLine> _playbackRows = [];
     private readonly DispatcherQueueTimer _parseTimer;
     private MediaPlayer? _player;
     private MediaSource? _mediaSource;
@@ -237,8 +237,7 @@ public sealed partial class MatchReviewWindow : Window
     {
         var selected = TimelineList.SelectedItems.OfType<ReviewPlaybackLine>().Select(line => line.Index).ToHashSet();
         _activeLine = null;
-        _playbackRows.Clear();
-        foreach (var line in _session.Rows) _playbackRows.Add(new ReviewPlaybackLine(line));
+        _playbackRows.ReplaceRows(_session.Rows.Select(line => new ReviewPlaybackLine(line)).ToArray());
         foreach (var line in _playbackRows.Where(line => selected.Contains(line.Index))) TimelineList.SelectedItems.Add(line);
         UpdateMediaControls();
         UpdateActions();
@@ -322,9 +321,12 @@ public sealed partial class MatchReviewWindow : Window
         {
             // Rust row indices belong to one exact draft; do not carry a selection into edited text.
             TimelineList.SelectedItems.Clear();
-            RebuildTagComparisons();
+            if (_lyricsComparison is { } row)
+            {
+                row.Value.Text = string.IsNullOrEmpty(_session.CurrentLyrics) ? "—" : _session.CurrentLyrics;
+                row.Border.Background = row.Original == _session.CurrentLyrics ? _unchanged : _changed;
+            }
         }
-        else if (e.PropertyName == nameof(MatchReviewSession.Dirty)) RebuildTagComparisons();
         UpdateActions();
     }
 
@@ -347,6 +349,11 @@ public sealed partial class MatchReviewWindow : Window
         Title = L10n.T("逐曲复核与播放") + (_session.Dirty ? " · " + L10n.T("未暂存") : "");
     }
 
+    private readonly SolidColorBrush _changed = new(Windows.UI.Color.FromArgb(22, 0, 120, 212));
+    private readonly SolidColorBrush _unchanged = new(Colors.Transparent);
+    private (TextBlock Value, Border Border, string Original)? _lyricsComparison;
+
+    private int _comparisonRowsCreated;
     private void RebuildTagComparisons()
     {
         TagComparisonsPanel.Children.Clear();
@@ -359,12 +366,16 @@ public sealed partial class MatchReviewWindow : Window
             panel.Children.Add(new TextBlock { Text = L10n.T("本地原值"), FontSize = 11, Opacity = 0.6 });
             panel.Children.Add(new TextBlock { Text = string.IsNullOrEmpty(tag.OriginalValue) ? "—" : tag.OriginalValue, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 12 });
             panel.Children.Add(new TextBlock { Text = L10n.T("待暂存值"), FontSize = 11, Opacity = 0.6 });
-            panel.Children.Add(new TextBlock { Text = string.IsNullOrEmpty(final) ? "—" : final, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 12 });
-            TagComparisonsPanel.Children.Add(new Border
+            var text = new TextBlock { Text = string.IsNullOrEmpty(final) ? "—" : final, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 12 };
+            panel.Children.Add(text);
+            var border = new Border
             {
                 Child = panel, Padding = new Thickness(10), CornerRadius = new CornerRadius(6),
-                Background = final != tag.OriginalValue ? new SolidColorBrush(Windows.UI.Color.FromArgb(22, 0, 120, 212)) : new SolidColorBrush(Colors.Transparent)
-            });
+                Background = final != tag.OriginalValue ? _changed : _unchanged
+            };
+            if (lyrics && tag.WriteMode != "file") _lyricsComparison = (text, border, tag.OriginalValue);
+            TagComparisonsPanel.Children.Add(border);
+            _comparisonRowsCreated++;
         }
     }
 
@@ -459,7 +470,7 @@ public sealed partial class MatchReviewWindow : Window
                 {
                     XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme,
                     Title = L10n.T("确认清空歌词？"),
-                    Content = new TextBlock { Text = L10n.T("本条歌词已清空。暂存后，批量保存会按所选写入位置清空此曲对应歌词。"), TextWrapping = TextWrapping.Wrap },
+                    Content = new TextBlock { Text = L10n.T("仅在启用写入标签时清空内嵌歌词。已有旁挂歌词文件会保留。"), TextWrapping = TextWrapping.Wrap },
                     PrimaryButtonText = L10n.T("确认清空并暂存"), CloseButtonText = L10n.T("继续复核"), DefaultButton = ContentDialogButton.Close
                 };
                 _closeDialogOpen = true;

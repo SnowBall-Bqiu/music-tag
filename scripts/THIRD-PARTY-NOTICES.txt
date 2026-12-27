@@ -1,0 +1,14 @@
+Third-party components
+
+See DEPENDENCIES.txt for resolved Rust and platform-specific packages.
+
+TagLib 2.3.2 (https://taglib.org/releases/taglib-2.3.2.tar.gz)
+LGPL 2.1 or Mozilla Public License 1.1. See licenses/TagLib.
+The bundled utfcpp license is in licenses/utfcpp/LICENSE.
+zlib 1.3.2 (https://zlib.net/zlib-1.3.2.tar.gz)
+See licenses/zlib/LICENSE.
+
+The native TagLib bridge links these libraries as music_tag_native.dll
+on Windows and libmusic_tag_native.so on Linux. Its source and build scripts
+are in native/taglib-bridge and scripts.
+OpenCC dictionaries, opencc-fmmseg and related notices are in licenses/OpenCC.

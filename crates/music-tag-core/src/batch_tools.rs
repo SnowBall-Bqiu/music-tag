@@ -35,6 +35,8 @@ pub struct TransformOptions {
 
 #[derive(Deserialize)]
 pub struct FilenameTransformOptions {
+    #[serde(default = "yes")]
+    pub sidecars: bool,
     pub paths: Vec<String>,
     pub operation: String,
 }
@@ -50,6 +52,7 @@ pub struct RedecodeOptions {
 #[derive(Deserialize)]
 pub struct ApplyItem {
     pub path: String,
+    pub source_version: String,
     pub updates: BTreeMap<String, Option<Vec<String>>>,
 }
 
@@ -80,7 +83,7 @@ pub struct OrganizeApplyOptions {
     pub include_sidecars: bool,
 }
 
-fn valid_key(key: &str) -> Result<()> {
+pub(crate) fn valid_key(key: &str) -> Result<()> {
     if key.is_empty()
         || key.len() > 256
         || key != key.to_uppercase()
@@ -219,6 +222,7 @@ pub fn filename_tags_preview(
         let _item = progress.item(&raw);
         let result = (|| -> Result<Value> {
             let path = files::normalized(Path::new(&raw))?;
+            let version = files::preview_version(&path)?;
             if !path.is_file() {
                 return Err(Error::new("path", "路径不是文件"));
             }
@@ -247,7 +251,11 @@ pub fn filename_tags_preview(
             if updates.is_empty() {
                 return Err(Error::new("pattern", "未提取到非空字段，未生成写入操作"));
             }
-            Ok(json!({"path":files::display(&path),"updates":updates}))
+            checked_row(
+                &path,
+                version,
+                json!({"path":files::display(&path),"updates":updates}),
+            )
         })();
         rows.push(match result {
             Ok(value) => value,
@@ -355,71 +363,15 @@ fn transform(value: &str, operation: &Transformation) -> Result<String> {
     })
 }
 
-/// Use Windows' built-in NLS mapping without adding a conversion runtime.
+// Use the same built-in dictionary for filename, tag and translation previews.
 fn chinese_script(value: &str, traditional: bool) -> Result<String> {
-    if value.is_empty() {
-        return Ok(String::new());
-    }
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn LCMapStringEx(
-                locale: *const u16,
-                flags: u32,
-                source: *const u16,
-                source_count: i32,
-                destination: *mut u16,
-                destination_count: i32,
-                version: *const std::ffi::c_void,
-                reserved: *mut std::ffi::c_void,
-                sort_handle: isize,
-            ) -> i32;
-        }
-        let source: Vec<u16> = value.encode_utf16().collect();
-        let length =
-            i32::try_from(source.len()).map_err(|_| Error::new("conversion", "文本过长"))?;
-        let locale: Vec<u16> = if traditional { "zh-TW" } else { "zh-CN" }
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let flags = if traditional { 0x04000000 } else { 0x02000000 };
-        let call = |destination: *mut u16, count: i32| unsafe {
-            LCMapStringEx(
-                locale.as_ptr(),
-                flags,
-                source.as_ptr(),
-                length,
-                destination,
-                count,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        let required = call(std::ptr::null_mut(), 0);
-        if required == 0 {
-            return Err(Error::new(
-                "conversion",
-                format!("Windows 简繁转换失败：{}", std::io::Error::last_os_error()),
-            ));
-        }
-        let mut output = vec![0u16; required as usize];
-        let written = call(output.as_mut_ptr(), required);
-        if written == 0 {
-            return Err(Error::new(
-                "conversion",
-                format!("Windows 简繁转换失败：{}", std::io::Error::last_os_error()),
-            ));
-        }
-        String::from_utf16(&output[..written as usize])
-            .map_err(|e| Error::new("conversion", e.to_string()))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = traditional;
-        Err(Error::new("platform", "简繁转换需要 Windows NLS"))
-    }
+    use crate::lyrics::{TranslationScript, convert_translation};
+    let script = if traditional {
+        TranslationScript::Traditional
+    } else {
+        TranslationScript::Simplified
+    };
+    Ok(convert_translation(value, script)?.into_owned())
 }
 
 pub fn tags_transform_preview(options: TransformOptions, cancelled: &AtomicBool) -> Result<Value> {
@@ -438,6 +390,7 @@ pub fn tags_transform_preview(options: TransformOptions, cancelled: &AtomicBool)
         }
         let _item = progress.item(raw);
         let result = (|| -> Result<Value> {
+            let version = files::preview_version(Path::new(raw))?;
             let audio = files::read_summary(Path::new(raw))?;
             let mut updates = BTreeMap::new();
             let mut before = BTreeMap::new();
@@ -456,7 +409,11 @@ pub fn tags_transform_preview(options: TransformOptions, cancelled: &AtomicBool)
                     }
                 }
             }
-            Ok(json!({"path":audio.path,"updates":updates,"before":before}))
+            checked_row(
+                Path::new(&audio.path),
+                version,
+                json!({"path":audio.path,"updates":updates,"before":before}),
+            )
         })();
         rows.push(match result {
             Ok(value) => value,
@@ -466,12 +423,26 @@ pub fn tags_transform_preview(options: TransformOptions, cancelled: &AtomicBool)
     Ok(Value::Array(rows))
 }
 
-pub fn tags_apply(root: &Path, options: ApplyOptions, cancelled: &AtomicBool) -> Result<Value> {
+fn checked_row(path: &Path, version: String, mut row: Value) -> Result<Value> {
+    if files::preview_version(path)? != version {
+        return Err(Error::new("stale_preview", "预览期间文件已改变"));
+    }
+    row["source_version"] = json!(version);
+    Ok(row)
+}
+
+pub fn tags_apply(
+    root: &Path,
+    mut automatic: std::collections::HashMap<String, std::path::PathBuf>,
+    options: ApplyOptions,
+    cancelled: &AtomicBool,
+) -> Result<Value> {
     let progress = crate::progress::Scope::new("tags_apply", Some(options.items.len()));
     let operation_id = files::begin_batch_operation(root, "save")?;
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
     let mut uncertain = Vec::new();
+    let mut interrupted = Vec::new();
     let mut seen = HashSet::new();
     for item in options.items {
         if cancelled.load(Ordering::Relaxed) {
@@ -489,18 +460,28 @@ pub fn tags_apply(root: &Path, options: ApplyOptions, cancelled: &AtomicBool) ->
             for field in item.updates.keys() {
                 valid_key(field)?;
             }
-            files::save_in_operation(
+            files::save_with_field_policy_in_versioned_operation(
                 root,
                 files::SaveOptions {
                     paths: vec![item.path.clone()],
                     updates: item.updates,
                     pictures: None,
+                    intent: files::SaveIntent {
+                        automatic_targets: Some(
+                            automatic.remove_entry(&item.path).into_iter().collect(),
+                        ),
+                        ..Default::default()
+                    },
                     clear: false,
                     id3v2_version: options.id3v2_version,
                     keep_modified_time: options.keep_modified_time,
                 },
                 cancelled,
+                &[],
+                false,
+                None,
                 &operation_id,
+                &item.source_version,
             )
         })();
         match result {
@@ -509,6 +490,7 @@ pub fn tags_apply(root: &Path, options: ApplyOptions, cancelled: &AtomicBool) ->
                     ("succeeded", &mut succeeded),
                     ("failed", &mut failed),
                     ("uncertain", &mut uncertain),
+                    ("interrupted", &mut interrupted),
                 ] {
                     if let Some(items) = batch[field].as_array() {
                         target.extend(items.iter().cloned());
@@ -521,7 +503,7 @@ pub fn tags_apply(root: &Path, options: ApplyOptions, cancelled: &AtomicBool) ->
         }
     }
     Ok(
-        json!({"operation_id":operation_id,"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"cancelled":cancelled.load(Ordering::Relaxed)}),
+        json!({"operation_id":operation_id,"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"interrupted":interrupted,"cancelled":cancelled.load(Ordering::Relaxed)}),
     )
 }
 
@@ -559,7 +541,11 @@ fn filename_component(value: &str) -> Result<String> {
     })
 }
 
-pub fn organize_preview(options: OrganizePreviewOptions, cancelled: &AtomicBool) -> Result<Value> {
+pub fn organize_preview(
+    options: OrganizePreviewOptions,
+    artist_connector: &str,
+    cancelled: &AtomicBool,
+) -> Result<Value> {
     let progress = crate::progress::Scope::new("organize_preview", Some(options.paths.len()));
     let destination = Path::new(&options.destination);
     if !destination.is_absolute() {
@@ -581,7 +567,9 @@ pub fn organize_preview(options: OrganizePreviewOptions, cancelled: &AtomicBool)
         ));
     }
     let token = Regex::new(r"\{([A-Za-z_]+)(?::([0-9]{1,2}))?\}").unwrap();
-    let mut targets = HashSet::new();
+    if token.replace_all(&pattern, "").contains(['{', '}']) {
+        return Err(Error::new("pattern", "整理模板含有未闭合或未知占位符"));
+    }
     let mut sources = HashSet::new();
     let mut rows = Vec::new();
     for raw in options.paths {
@@ -590,6 +578,7 @@ pub fn organize_preview(options: OrganizePreviewOptions, cancelled: &AtomicBool)
         }
         let _item = progress.item(&raw);
         let result = (|| -> Result<Value> {
+            let version = files::preview_version(Path::new(&raw))?;
             let audio = files::read_summary(Path::new(&raw))?;
             if !sources.insert(crate::store::path_key(&audio.path)) {
                 return Err(Error::new("duplicate", "同一文件出现多次"));
@@ -611,7 +600,8 @@ pub fn organize_preview(options: OrganizePreviewOptions, cancelled: &AtomicBool)
                         } else if field == "ext" {
                             extension.to_string()
                         } else {
-                            match template_field(&field) {
+                            let first = matches!(field.as_str(), "first_artist" | "firstartist");
+                            match template_field(if first { "artist" } else { &field }) {
                                 Ok(Some(key)) => {
                                     let values = audio.tags.get(&key).or_else(|| {
                                         if key == "ALBUMARTIST" {
@@ -620,17 +610,28 @@ pub fn organize_preview(options: OrganizePreviewOptions, cancelled: &AtomicBool)
                                             None
                                         }
                                     });
-                                    match values
-                                        .and_then(|v| v.iter().find(|v| !v.trim().is_empty()))
-                                    {
-                                        Some(value) => value.to_owned(),
-                                        None => {
-                                            error = Some(Error::new(
-                                                "missing_field",
-                                                format!("缺少字段 {key}，无法生成目录或文件名"),
-                                            ));
-                                            String::new()
-                                        }
+                                    let values = values
+                                        .into_iter()
+                                        .flatten()
+                                        .filter(|v| !v.trim().is_empty())
+                                        .map(String::as_str)
+                                        .collect::<Vec<_>>();
+                                    if values.is_empty() {
+                                        error = Some(Error::new(
+                                            "missing_field",
+                                            format!("缺少字段 {key}，无法生成目录或文件名"),
+                                        ));
+                                        String::new()
+                                    } else if first {
+                                        values[0].to_owned()
+                                    } else {
+                                        values.join(
+                                            if matches!(key.as_str(), "ARTIST" | "ALBUMARTIST") {
+                                                artist_connector
+                                            } else {
+                                                "; "
+                                            },
+                                        )
                                     }
                                 }
                                 Ok(None) => {
@@ -705,39 +706,20 @@ pub fn organize_preview(options: OrganizePreviewOptions, cancelled: &AtomicBool)
                     }
                 }
             }
-            let target_key = crate::store::path_key(&files::display(&target));
-            if !targets.insert(target_key) {
-                return Err(Error::new("exists", "本批次多个文件将生成相同目标路径"));
-            }
-            let exists =
-                target.exists() && files::normalized(&target)? != files::normalized(source)?;
-            if exists {
-                return Ok(
-                    json!({"from":audio.path,"to":files::display(&target),"exists":true,"error":"目标文件已经存在，不能覆盖"}),
-                );
-            }
-            if options.include_sidecars {
-                for extension in files::sidecar_extensions() {
-                    let side = source.with_extension(extension);
-                    let next = target.with_extension(extension);
-                    if side != next
-                        && side.is_file()
-                        && next.exists()
-                        && files::normalized(&side)? != files::normalized(&next)?
-                    {
-                        return Ok(
-                            json!({"from":audio.path,"to":files::display(&target),"exists":true,"error":format!("关联文件已存在：{}",files::display(&next))}),
-                        );
-                    }
-                }
-            }
-            Ok(json!({"from":audio.path,"to":files::display(&target),"exists":false}))
+            files::move_preview(
+                source,
+                &target,
+                options.include_sidecars,
+                Some(&destination),
+                &version,
+            )
         })();
         rows.push(match result {
             Ok(row) => row,
             Err(e) => json!({"from":raw,"to":"","exists":false,"error":e.message}),
         });
     }
+    files::mark_collisions(&mut rows);
     Ok(Value::Array(rows))
 }
 
@@ -765,7 +747,6 @@ pub fn filename_transform_preview(
             ));
         }
     };
-    let mut targets = HashSet::new();
     let mut rows = Vec::new();
     for raw in options.paths {
         if cancelled.load(Ordering::Relaxed) {
@@ -774,6 +755,8 @@ pub fn filename_transform_preview(
         let _item = progress.item(&raw);
         let result = (|| -> Result<Value> {
             let source = files::normalized(Path::new(&raw))?;
+            let version = files::preview_version(&source)?;
+            files::read_summary(&source)?;
             if !source.is_file() {
                 return Err(Error::new("path", "路径不是文件"));
             }
@@ -793,21 +776,14 @@ pub fn filename_transform_preview(
                 ));
             }
             let target = source.with_file_name(name);
-            if !targets.insert(crate::store::path_key(&files::display(&target))) {
-                return Err(Error::new("exists", "本批次多个文件将生成相同目标路径"));
-            }
-            let exists = target.exists() && files::normalized(&target)? != source;
-            Ok(if exists {
-                json!({"from":files::display(&source),"to":files::display(&target),"exists":true,"error":"转换后的文件名已存在，不能覆盖"})
-            } else {
-                json!({"from":files::display(&source),"to":files::display(&target),"exists":false})
-            })
+            files::move_preview(&source, &target, options.sidecars, None, &version)
         })();
         rows.push(match result {
             Ok(row) => row,
             Err(e) => json!({"from":raw,"to":"","exists":false,"error":e.message}),
         });
     }
+    files::mark_collisions(&mut rows);
     Ok(Value::Array(rows))
 }
 
@@ -827,6 +803,7 @@ pub fn tags_redecode_preview(options: RedecodeOptions, cancelled: &AtomicBool) -
         }
         let _item = progress.item(&raw);
         let result = (|| -> Result<Value> {
+            let version = files::preview_version(Path::new(&raw))?;
             let audio = files::read_summary(Path::new(&raw))?;
             let mut updates = BTreeMap::new();
             let mut before = BTreeMap::new();
@@ -851,7 +828,11 @@ pub fn tags_redecode_preview(options: RedecodeOptions, cancelled: &AtomicBool) -
                     }
                 }
             }
-            Ok(json!({"path":audio.path,"updates":updates,"before":before}))
+            checked_row(
+                Path::new(&audio.path),
+                version,
+                json!({"path":audio.path,"updates":updates,"before":before}),
+            )
         })();
         rows.push(match result {
             Ok(row) => row,

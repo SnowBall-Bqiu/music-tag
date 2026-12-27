@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+base64 = "0.22.1"
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]

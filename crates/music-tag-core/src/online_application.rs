@@ -99,16 +99,26 @@ pub(crate) async fn cover_search(
     kind: &str,
     providers: &[String],
     settings: &Value,
-) -> Result<music_tag_providers::SearchResponse> {
+) -> Result<Value> {
     if !matches!(kind, "song" | "album" | "artist") {
         return Err(Error::new(
             "cover_search",
             "封面查找类型须为 song、album 或 artist",
         ));
     }
-    let mut response = search(query, providers, settings).await?;
+    let (mut response, modes) = music_tag_providers::search_artwork(
+        query,
+        kind,
+        providers,
+        settings["lastfm_api_key"].as_str(),
+        settings["itunes_country"].as_str(),
+        &search_limits(settings)?,
+    )
+    .await;
     filter_cover_results(&mut response.results, query, kind);
-    Ok(response)
+    Ok(
+        serde_json::json!({"results":response.results,"errors":response.errors,"search_modes":modes}),
+    )
 }
 
 fn filter_cover_results(results: &mut Vec<SearchResult>, query: &str, kind: &str) {
@@ -124,7 +134,7 @@ fn filter_cover_results(results: &mut Vec<SearchResult>, query: &str, kind: &str
             "artist" => song.artists.iter().any(|artist| includes(artist)),
             _ => includes(&song.title),
         };
-        field_matches && seen.insert((song.provider.clone(), url.to_owned()))
+        (field_matches || song.id.starts_with("artwork:")) && seen.insert(url.to_owned())
     });
 }
 
@@ -146,7 +156,11 @@ impl TrackReference {
         {
             return Err(Error::new("track_reference", "请选择有效的在线来源"));
         }
-        if id.is_empty() || id.len() > 4096 || id.chars().any(char::is_control) {
+        if id.is_empty()
+            || id.starts_with("artwork:")
+            || id.len() > 4096
+            || id.chars().any(char::is_control)
+        {
             return Err(Error::new("track_reference", "在线曲目标识无效"));
         }
         Ok(Self {
@@ -176,8 +190,22 @@ fn reference_from_file(root: &Path, args: &Value) -> Result<(String, Option<Trac
 }
 
 pub(crate) fn track_reference(root: &Path, args: &Value) -> Result<Value> {
-    let (path, reference) = reference_from_file(root, args)?;
-    Ok(serde_json::json!({"path":path,"reference":reference}))
+    let path = Path::new(crate::string(args, "path")?);
+    let version = crate::files::preview_version(path)?;
+    let data = crate::files::read_summary(path)?;
+    if crate::files::preview_version(path)? != version {
+        return Err(Error::new("stale_preview", "文件已变化，请重新读取关联"));
+    }
+    let mut row = serde_json::json!({"path":data.path,"source_version":version,"reference":null});
+    match reference_from_tags(&data.tags) {
+        Ok(reference) => row["reference"] = serde_json::to_value(reference)?,
+        Err(error) => {
+            row["invalid_values"] = serde_json::json!(data.tags.get(TRACK_REFERENCE_TAG));
+            row["reference_error"] = serde_json::json!(error.message);
+        }
+    }
+    let _ = root;
+    Ok(row)
 }
 
 pub(crate) fn write_track_reference(
@@ -210,13 +238,28 @@ pub(crate) fn write_track_reference(
             paths: vec![path.to_owned()],
             updates: BTreeMap::from([(TRACK_REFERENCE_TAG.to_owned(), value)]),
             pictures: None,
+            intent: crate::files::SaveIntent {
+                source_versions: args["source_version"]
+                    .as_str()
+                    .map(|version| BTreeMap::from([(path.to_owned(), version.to_owned())]))
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
             clear: false,
             id3v2_version: None,
             keep_modified_time: None,
         },
         cancelled,
     )?;
-    result["reference"] = serde_json::to_value(reference)?;
+    result["requested_reference"] = serde_json::to_value(&reference)?;
+    if result["failed"].as_array().is_some_and(Vec::is_empty)
+        && result["uncertain"].as_array().is_some_and(Vec::is_empty)
+        && result["succeeded"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+    {
+        result["reference"] = serde_json::to_value(reference)?;
+    }
     Ok(result)
 }
 
@@ -247,7 +290,7 @@ pub(crate) async fn resolve_track_reference(
     let (path, reference) = reference_from_file(root, args)?;
     let reference =
         reference.ok_or_else(|| Error::new("track_reference", "文件尚未关联在线曲目"))?;
-    let settings = crate::settings::read(root)?;
+    let settings = crate::settings::network(root)?;
     let track = fetch_reference(&reference, &settings, cancelled).await?;
     Ok(serde_json::json!({"path":path,"reference":reference,"track":track}))
 }
@@ -375,9 +418,25 @@ pub fn validate_settings(settings: &Value) -> Result<()> {
 
 /// New field options win; legacy batch booleans keep their previous meaning.
 pub fn request_options(root: &Path, args: &Value) -> Result<ApplicationOptions> {
+    application_options(root, args, "auto_match_options")
+}
+pub fn preview_options(root: &Path, args: &Value) -> Result<PreviewOptions> {
+    let mut preview: PreviewOptions = serde_json::from_value(args.clone())?;
+    preview.options = application_options(
+        root,
+        args,
+        if preview.path.is_some() {
+            "auto_match_options"
+        } else {
+            "online_application_options"
+        },
+    )?;
+    Ok(preview)
+}
+fn application_options(root: &Path, args: &Value, preference: &str) -> Result<ApplicationOptions> {
     let settings = crate::settings::read(root)?;
     let mut value = settings
-        .get("auto_match_options")
+        .get(preference)
         .cloned()
         .unwrap_or(serde_json::to_value(ApplicationOptions::default())?);
     let object = value
@@ -392,7 +451,19 @@ pub fn request_options(root: &Path, args: &Value) -> Result<ApplicationOptions> 
         "combine_sources",
     ] {
         if let Some(value) = args.get(key) {
-            object.insert(key.into(), value.clone());
+            if key == "lyric_cleanup"
+                && value.is_object()
+                && object.get(key).is_some_and(Value::is_object)
+            {
+                object
+                    .get_mut(key)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(value.as_object().unwrap().clone());
+            } else {
+                object.insert(key.into(), value.clone());
+            }
         }
     }
     let mut options: ApplicationOptions = serde_json::from_value(value)?;
@@ -448,8 +519,12 @@ impl OnlineExport {
         }
     }
 }
-#[derive(Default, Debug, Serialize)]
+#[derive(Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Prepared {
+    #[serde(skip)]
+    pub(crate) output_versions: crate::exports::OutputVersions,
+    pub field_sources: BTreeMap<String, source_composition::FieldSource>,
     pub updates: Tags,
     pub pictures: Option<Vec<Picture>>,
     pub exports: Vec<OnlineExport>,
@@ -459,6 +534,8 @@ pub struct Prepared {
 
 #[derive(Deserialize)]
 pub struct PreviewOptions {
+    pub path: Option<String>,
+    pub source_version: Option<String>,
     pub candidate: SearchResult,
     #[serde(default)]
     pub existing: Tags,
@@ -476,22 +553,156 @@ pub async fn preview(
     cancelled: &AtomicBool,
 ) -> Result<Value> {
     options.options.validate()?;
+    let target = match (options.path.as_deref(), options.source_version.as_deref()) {
+        (Some(path), Some(version)) if !version.trim().is_empty() => Some((path, version)),
+        (Some(_), _) => {
+            return Err(Error::new(
+                "stale_preview",
+                "复核缺少文件版本。请先用 tags read --versioned-preview 读取 source_version。",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(Error::new(
+                "argument",
+                "指定 source_version 时必须提供文件路径。",
+            ));
+        }
+        (None, None) => None,
+    };
     let concurrency = options.options.network_concurrency;
-    Ok(serde_json::to_value(
-        music_tag_providers::with_network_concurrency(
-            concurrency,
-            prepare(
-                root,
-                &options.existing,
-                options.has_cover,
-                options.candidate,
-                &options.options,
-                options.local_title.as_deref(),
-                cancelled,
+    let mut output = music_tag_providers::with_network_concurrency(
+        concurrency,
+        prepare(
+            root,
+            &options.existing,
+            options.has_cover,
+            options.candidate.clone(),
+            &options.options,
+            options.local_title.as_deref(),
+            cancelled,
+        ),
+    )
+    .await?;
+    if let Some((path, version)) = target {
+        // Recheck the file after all network requests have finished.
+        if crate::files::preview_version(Path::new(path))? != version {
+            return Err(Error::new(
+                "stale_preview",
+                "准备复核期间文件已变化，请重新生成匹配",
+            ));
+        }
+        if let Some(pictures) = output.pictures.as_mut() {
+            for picture in pictures {
+                *picture = crate::covers::prepare_for_write(root, picture)?;
+            }
+        }
+        let review_id = review_id(
+            root,
+            path,
+            version,
+            &options.candidate,
+            &options.options,
+            &mut output,
+        )?;
+        let mut value = serde_json::to_value(output)?;
+        value["review_id"] = serde_json::json!(review_id);
+        return Ok(value);
+    }
+    Ok(serde_json::to_value(output)?)
+}
+
+#[derive(Deserialize)]
+pub struct Reviewed {
+    review_id: String,
+    #[serde(flatten)]
+    prepared: Prepared,
+}
+fn review_id(
+    root: &Path,
+    path: &str,
+    version: &str,
+    candidate: &SearchResult,
+    options: &ApplicationOptions,
+    prepared: &mut Prepared,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let settings = crate::settings::read(root)?;
+    let relevant = [
+        "source_field_priority",
+        "providers",
+        "lyrics_encoding",
+        "lyric_translation_connector",
+        "cover_max_dimension",
+        "max_cover_bytes",
+        "cover_write_format",
+        "cover_write_quality",
+        "id3v2_version",
+    ]
+    .map(|key| &settings[key]);
+    let audio = crate::files::normalized(Path::new(path))?;
+    let mut destinations = BTreeMap::new();
+    let mut remember = |extension: &str| -> Result<()> {
+        let target = audio.with_extension(extension);
+        destinations.insert(
+            crate::store::normalized_key(&target),
+            crate::exports::output_version(&target)?,
+        );
+        Ok(())
+    };
+    // A manual lyric edit can add an output even if no online lyric was found.
+    if options
+        .field_options
+        .get("LYRICS")
+        .is_some_and(|o| o.enabled && o.write_mode.file())
+    {
+        remember("lrc")?;
+    }
+    for export in &prepared.exports {
+        if let Some(picture) = &export.picture {
+            remember(crate::exports::image_extension(&picture.data)?)?;
+        }
+    }
+    prepared.output_versions = destinations;
+    let mut hash = Sha256::new();
+    music_tag_taglib::with_compact_pictures(true, || {
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                path,
+                version,
+                candidate,
+                options,
+                relevant,
+                &prepared.output_versions,
+                &*prepared,
             ),
         )
-        .await?,
-    )?)
+    })?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+impl Reviewed {
+    pub(crate) fn checked(
+        mut self,
+        root: &Path,
+        path: &str,
+        version: &str,
+        candidate: &SearchResult,
+        options: &ApplicationOptions,
+        lyrics: Option<&str>,
+    ) -> Result<Prepared> {
+        if self.review_id != review_id(root, path, version, candidate, options, &mut self.prepared)?
+        {
+            return Err(Error::new(
+                "stale_preview",
+                "复核后的候选、内容或保存设置已变化，请重新复核",
+            ));
+        }
+        if let Some(text) = lyrics {
+            apply_reviewed_text(self.prepared, options, text)
+        } else {
+            Ok(self.prepared)
+        }
+    }
 }
 
 pub async fn prepare(
@@ -510,7 +721,7 @@ pub async fn prepare(
             ..Default::default()
         });
     }
-    let settings = crate::settings::read(root)?;
+    let settings = crate::settings::network(root)?;
     let mut providers: Vec<String> = settings["providers"]
         .as_array()
         .into_iter()
@@ -613,14 +824,15 @@ pub async fn prepare(
 /// fields normally, but never download lyrics or apply translation mode again.
 pub async fn prepare_reviewed(
     root: &Path,
-    existing: &Tags,
-    has_cover: bool,
+    original: &music_tag_taglib::AudioFile,
     candidate: SearchResult,
     options: &ApplicationOptions,
     local_title: Option<&str>,
     reviewed_lyrics: Option<&str>,
     cancelled: &AtomicBool,
 ) -> Result<Prepared> {
+    let existing = &original.tags;
+    let has_cover = !original.pictures.is_empty();
     let Some(text) = reviewed_lyrics else {
         return prepare(
             root,
@@ -644,7 +856,7 @@ pub async fn prepare_reviewed(
     if let Some(lyrics) = without_lyrics.field_options.get_mut("LYRICS") {
         lyrics.enabled = false;
     }
-    let mut output = prepare(
+    let output = prepare(
         root,
         existing,
         has_cover,
@@ -660,6 +872,22 @@ pub async fn prepare_reviewed(
             ..Default::default()
         });
     }
+    apply_reviewed_text(output, options, text)
+}
+
+fn apply_reviewed_text(
+    mut output: Prepared,
+    options: &ApplicationOptions,
+    text: &str,
+) -> Result<Prepared> {
+    if text.len() > 2_097_152 || text.contains('\0') {
+        return Err(Error::new(
+            "reviewed_lyrics",
+            "复核歌词不得超过2 MiB或包含NUL",
+        ));
+    }
+    output.exports.retain(|e| e.field != "LYRICS");
+    output.updates.remove("LYRICS");
     if let Some(option) = options
         .field_options
         .get("LYRICS")
@@ -675,7 +903,7 @@ pub async fn prepare_reviewed(
                 },
             );
         }
-        if option.write_mode.file() {
+        if option.write_mode.file() && !text.trim().is_empty() {
             output.exports.push(OnlineExport {
                 field: "LYRICS".into(),
                 text: Some(text.to_owned()),
@@ -699,6 +927,7 @@ fn select_output(
     instrumental: bool,
 ) -> Prepared {
     let mut result = Prepared {
+        field_sources: merged.field_sources,
         warnings: merged.warnings,
         ..Default::default()
     };
@@ -727,25 +956,24 @@ fn select_output(
             });
         }
     }
-    if let Some(pictures) = merged.pictures {
-        if let Some(option) = options
+    if let Some(pictures) = merged.pictures
+        && let Some(option) = options
             .field_options
             .get("COVER")
             .filter(|option| option.enabled)
+    {
+        if option.write_mode.file()
+            && let Some(picture) = pictures.first()
         {
-            if option.write_mode.file() {
-                if let Some(picture) = pictures.first() {
-                    result.exports.push(OnlineExport {
-                        field: "COVER".into(),
-                        text: None,
-                        picture: Some(picture.clone()),
-                        overwrite: option.overwrite,
-                    });
-                }
-            }
-            if option.write_mode.tag() && (option.overwrite || !has_cover) {
-                result.pictures = Some(pictures);
-            }
+            result.exports.push(OnlineExport {
+                field: "COVER".into(),
+                text: None,
+                picture: Some(picture.clone()),
+                overwrite: option.overwrite,
+            });
+        }
+        if option.write_mode.tag() && (option.overwrite || !has_cover) {
+            result.pictures = Some(pictures);
         }
     }
     result
@@ -755,7 +983,7 @@ fn has_value(existing: &Tags, key: &str) -> bool {
         .get(key)
         .is_some_and(|values| values.iter().any(|value| !value.trim().is_empty()))
 }
-fn is_instrumental(title: &str) -> bool {
+pub(crate) fn is_instrumental(title: &str) -> bool {
     let title = title.to_lowercase();
     ["instrumental", "off vocal", "伴奏", "纯音乐"]
         .iter()
@@ -958,6 +1186,7 @@ mod tests {
             paths: vec![audio.to_string_lossy().into_owned()],
             updates: BTreeMap::from([("TITLE".into(), Some(vec!["Never written".into()]))]),
             pictures: None,
+            intent: Default::default(),
             clear: false,
             id3v2_version: None,
             keep_modified_time: None,

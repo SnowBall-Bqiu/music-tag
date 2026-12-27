@@ -32,18 +32,25 @@ public sealed partial class MainViewModel
             if (mode is not ("fill_empty" or "overwrite")) throw new ArgumentException("Unknown source merge mode", nameof(mode));
             string path = _selection[0].Path;
             int selectionVersion = _selectionVersion;
+            var editor = await EditorValuesAsync();
             var existing = new Dictionary<string, string[]>(_selection[0].Tags, StringComparer.OrdinalIgnoreCase);
             foreach (var field in Fields.Append(LyricField))
             {
                 if (field.Mode == 2) existing.Remove(field.Key);
-                else if (field.Mode == 1) existing[field.Key] = field.Key == "LYRICS" ? [field.Value] : field.Value.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                else if (field.Mode == 1) existing[field.Key] = editor[field.Key];
             }
             var requestedProviders = request?["providers"]?.Deserialize<string[]>(CoreClient.JsonOptions);
             var requestedPriority = request?["priority"]?.Deserialize<Dictionary<string, string[]>>(CoreClient.JsonOptions);
             payload = await _core.ExecuteAsync("source_merge_preview", new
             {
-                query, existing, has_cover = Pictures.Count > 0, mode, selected = selected ?? [], providers = requestedProviders ?? EnabledProviders(), priority = requestedPriority ?? SourceFieldPriority,
-                include_lyrics = includeLyrics, include_cover = includeCover
+                query, mode, selected = selected ?? [],
+                existing = request?["existing"]?.Deserialize<Dictionary<string, string[]>>(CoreClient.JsonOptions) ?? existing,
+                has_cover = request?["has_cover"]?.GetValue<bool>() ?? (Pictures.Count > 0),
+                providers = requestedProviders ?? EnabledProviders(), priority = requestedPriority ?? SourceFieldPriority,
+                include_lyrics = includeLyrics, include_cover = includeCover,
+                expand_selected = request?["expand_selected"]?.GetValue<bool>() ?? false,
+                lyric_translation_mode = request?["lyric_translation_mode"]?.GetValue<string>(),
+                lyric_cleanup = request?["lyric_cleanup"]
             });
             var result = payload.Value.Deserialize<SourceMergeResponse>(CoreClient.JsonOptions) ?? new SourceMergeResponse();
             if (result.Cancelled || _cancelRequested) { Status = "组合预览已取消，编辑内容保持不变。"; return; }
@@ -86,14 +93,14 @@ public sealed partial class MainViewModel
         {
             var field = Fields.Append(LyricField).FirstOrDefault(f => f.Key == row.Key);
             if (field is null || row.Values.Length == 0 || row.Values.All(string.IsNullOrWhiteSpace)) continue;
-            field.Value = string.Join(row.Key == "LYRICS" ? Environment.NewLine : "; ", row.Values); field.Mode = 1;
+            field.SetValues(row.Values);
             // Keep the preview's policy through Save, which rereads the file.
             // Set the guard after editor events so explicit later edits still clear it.
             if (_sourceMergeFillEmpty) _fillEmptyFields.Add(field.Key); else _fillEmptyFields.Remove(field.Key);
         }
         if (SourceMergeRows.Any(row => row.Key == "COVER" && row.Selected) && _sourceMergePreview.Pictures is { Count: > 0 } pictures)
         {
-            Pictures.Clear(); foreach (var picture in pictures) Pictures.Add(picture); PicturesEdited = true;
+            StageFrontPictures(pictures);
             _fillEmptyCover = _sourceMergeFillEmpty;
             await PreviewCoverAsync(pictures[0]);
         }

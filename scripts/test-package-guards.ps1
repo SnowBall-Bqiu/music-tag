@@ -1,0 +1,59 @@
+# Never use an installed package. Every sentinel is created inside this test.
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$base = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\.build'))
+$null = [IO.Directory]::CreateDirectory($base)
+if ((Get-Item -LiteralPath $base).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe test directory' }
+$name = 'test-package-' + [Guid]::NewGuid().ToString('N')
+$work = Join-Path $base $name
+$null = New-Item -ItemType Directory -Path $work
+try {
+    $index = 0
+    foreach ($relative in 'MusicTag.settings.json','MusicTag.db','MusicTag.db-wal','music.flac','error.log',
+        'credentials/lastfm-synthetic.key','logs/application.log','backups/tag.wav','move-recovery/journal.json','tasks/task.json','testfile/private.wav') {
+        $index++
+        $target = Join-Path $work "data-$index"
+        $sentinel = Join-Path $target $relative
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($sentinel))
+        [IO.File]::WriteAllText($sentinel,'Generated fixture only')
+        $digest = (Get-FileHash -LiteralPath $sentinel).Hash
+        $refused = $false
+        try { & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $target }
+        catch {
+            if ($_.Exception.Message -notmatch '^Unapproved release file|^User directory in package') { throw }
+            $refused = $true
+        }
+        if (!$refused -or (Test-Path -LiteralPath "$target.zip") -or (Test-Path -LiteralPath "$target.zip.sha256")) {
+            throw "Packaged $relative"
+        }
+        if ($index -eq 1) {
+            $refused = $false
+            try { & (Join-Path $PSScriptRoot 'build.ps1') -PackageDirectory $target -Offline -SkipNative -SkipUI }
+            catch {
+                if ($_.Exception.Message -notlike '*new or empty directory*') { throw }
+                $refused = $true
+            }
+            if (!$refused -or @(Get-ChildItem -LiteralPath $target -Force).Count -ne 1) { throw 'Modified a used folder' }
+        }
+        if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $digest) { throw "Overwrote $relative" }
+    }
+    $old = Join-Path $work 'published.zip'
+    [IO.File]::WriteAllText($old,'Simulated previous archive')
+    $hash = (Get-FileHash -LiteralPath $old).Hash
+    $refused = $false
+    try { & (Join-Path $PSScriptRoot 'build.ps1') -PackageDirectory (Join-Path $work 'published') -Offline -SkipNative -SkipUI }
+    catch {
+        if ($_.Exception.Message -notlike '*Refusing to overwrite*') { throw }
+        $refused = $true
+    }
+    if (!$refused -or (Get-FileHash -LiteralPath $old).Hash -ne $hash) { throw 'Overwrote previous archive' }
+    Write-Host "PASS package guards: $index user data sentinels, occupied installation and existing release"
+} finally {
+    $created = Get-Item -LiteralPath $work
+    if ($created.Parent.FullName -eq $base -and $created.Name -eq $name -and
+        !($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $created.FullName -Recurse -Force
+    }
+}

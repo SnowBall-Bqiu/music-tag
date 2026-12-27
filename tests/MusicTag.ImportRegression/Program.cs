@@ -29,7 +29,7 @@ if (!OperatingSystem.IsWindows())
     ("window, update, naming and filter preferences survive reopening settings", DesktopPreferencesRoundtrip)
 ];
 
-cases = [.. cases, .. OnlineRegression.Cases, .. MatchReviewRegression.Cases, .. ConfirmedFixRegression.Cases];
+cases = [.. cases, .. OnlineRegression.Cases, .. MatchReviewRegression.Cases, .. ConfirmedFixRegression.Cases, .. AuditRegression.Cases];
 int failed = 0;
 foreach (var test in cases)
 {
@@ -304,11 +304,12 @@ static async Task OrganizeSessionPaths()
     await fixture.Vm.SelectAsync(fixture.Vm.Files.Where(f => f.Path != fixture.LegacyLinked));
     fixture.Core.Handlers["organize_preview"] = _ => Task.FromResult<object>(new List<RenameItem>
     {
-        new() { From = fixture.OldTop, To = target },
-        new() { From = fixture.OldNested, To = failedTarget },
-        new() { From = fixture.LegacyFile, To = uncertainTarget }
+        new() { From = fixture.OldTop, To = target, SourceVersion = "version-0", PlanId = "plan-0", IncludeSidecars = true },
+        new() { From = fixture.OldNested, To = failedTarget, SourceVersion = "version-1", PlanId = "plan-1", IncludeSidecars = true },
+        new() { From = fixture.LegacyFile, To = uncertainTarget, SourceVersion = "version-2", PlanId = "plan-2", IncludeSidecars = true }
     });
     await fixture.Vm.PreviewOrganizeAsync(fixture.OrganizedDirectory, "{title}", includeSidecars: true);
+    Equal(3, fixture.Vm.OrganizeItems.Count(i => i.Selected && i.CanApply), "Versioned preview should select the three eligible rows");
     fixture.Core.OrganizeOverride = _ => Task.FromResult<object>(new
     {
         succeeded = new[] { new { path = target, warnings = Array.Empty<string>() } },

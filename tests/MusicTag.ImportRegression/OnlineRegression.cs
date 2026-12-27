@@ -238,8 +238,8 @@ internal static class OnlineRegression
         await fixture.Vm.SaveAsync();
         NoError(fixture.Vm);
         JsonElement saved = Last(fixture.Core, "save").Args;
-        Equal("[7,8]", saved.GetProperty("pictures")[0].GetProperty("data").GetRawText(), "Embedded artwork must use the resized image");
-        Equal("[7,8]", saved.GetProperty("online_exports")[0].GetProperty("picture").GetProperty("data").GetRawText(), "Both file output must use the same resized image");
+        Equal("Bwg=", saved.GetProperty("pictures")[0].GetProperty("data").GetString()!, "Embedded artwork must use the resized image");
+        Equal("Bwg=", saved.GetProperty("online_exports")[0].GetProperty("picture").GetProperty("data").GetString()!, "Both file output must use the same resized image");
         await fixture.Vm.RemoveCoverAsync(fixture.Vm.Pictures[0]);
         Equal(0, fixture.Vm.PendingExportCount, "Removing the linked cover must cancel its stale queued export");
         await fixture.Vm.SaveAsync();
@@ -248,7 +248,7 @@ internal static class OnlineRegression
         await fixture.Vm.ApplySearchAsync(Candidate(), options);
         await fixture.Vm.AddCoverAsync("in-memory-artwork");
         await fixture.Vm.SaveAsync();
-        Equal("[9]", Last(fixture.Core, "save").Args.GetProperty("online_exports")[0].GetProperty("picture").GetProperty("data").GetRawText(), "File-only artwork must stay independent from manual embedded artwork");
+        Equal("CQ==", Last(fixture.Core, "save").Args.GetProperty("online_exports")[0].GetProperty("picture").GetProperty("data").GetString()!, "File-only artwork must stay independent from manual embedded artwork");
     }
 
     private static async Task LatestRowModeOwnsExport()

@@ -91,10 +91,10 @@ impl Scope {
 
     pub fn item(&self, path: impl AsRef<str>) -> Item {
         let progress = self.progress.as_ref().filter(|_| self.owns).cloned();
-        if let Some(p) = &progress {
-            if let Ok(mut state) = p.0.lock() {
-                state.snapshot.current = Some(path.as_ref().into());
-            }
+        if let Some(p) = &progress
+            && let Ok(mut state) = p.0.lock()
+        {
+            state.snapshot.current = Some(path.as_ref().into());
         }
         Item(progress)
     }
@@ -102,12 +102,12 @@ impl Scope {
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        if let Some(p) = &self.progress {
-            if let Ok(mut state) = p.0.lock() {
-                state.depth = state.depth.saturating_sub(1);
-                if self.owns {
-                    state.snapshot.current = None;
-                }
+        if let Some(p) = &self.progress
+            && let Ok(mut state) = p.0.lock()
+        {
+            state.depth = state.depth.saturating_sub(1);
+            if self.owns {
+                state.snapshot.current = None;
             }
         }
     }
@@ -116,11 +116,11 @@ impl Drop for Scope {
 pub struct Item(Option<Progress>);
 impl Drop for Item {
     fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            if let Ok(mut state) = p.0.lock() {
-                state.snapshot.completed += 1;
-                state.snapshot.current = None;
-            }
+        if let Some(p) = &self.0
+            && let Ok(mut state) = p.0.lock()
+        {
+            state.snapshot.completed += 1;
+            state.snapshot.current = None;
         }
     }
 }

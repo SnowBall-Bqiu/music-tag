@@ -96,7 +96,7 @@
                     <TextBlock x:Name="PositionText" Grid.Column="1" Text="0:00 / 0:00" VerticalAlignment="Center"/>
                     <Grid x:Name="VolumePane" Grid.Column="2" ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE767;" FontSize="16" VerticalAlignment="Center"/><Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="70" ValueChanged="OnVolumeChanged"/></Grid>
                     <StackPanel x:Name="ConfirmPane" Grid.Column="3" Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="StopAgentReviewButton" Content="停止 AI" Visibility="Collapsed" Click="OnStopAgentReview"/>
+                        <Button x:Name="StopAgentReviewButton" local:L10n.Content="停止 AI" Visibility="Collapsed" Click="OnStopAgentReview"/>
                         <Button local:L10n.Content="关闭" Click="OnCloseClick"/>
                         <Button x:Name="ConfirmButton" local:L10n.Content="确认并暂存" Style="{StaticResource AccentButtonStyle}" Click="OnConfirm"/>
                     </StackPanel>

@@ -199,7 +199,7 @@ mod tests {
                 let peak = Arc::clone(&server_peak);
                 handlers.spawn(async move {
                     let mut request = [0; 2048];
-                    stream.read(&mut request).await.unwrap();
+                    assert!(stream.read(&mut request).await.unwrap() > 0);
                     let concurrent = active.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(concurrent, Ordering::SeqCst);
                     stream
@@ -255,7 +255,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut first, _) = listener.accept().await.unwrap();
             let mut request = [0; 2048];
-            first.read(&mut request).await.unwrap();
+            assert!(first.read(&mut request).await.unwrap() > 0);
             first
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
                 .await
@@ -263,7 +263,7 @@ mod tests {
             headers_sent.send(()).unwrap();
             // Keep the first body incomplete while a second request queues.
             let (mut second, _) = listener.accept().await.unwrap();
-            second.read(&mut request).await.unwrap();
+            assert!(second.read(&mut request).await.unwrap() > 0);
             second
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                 .await

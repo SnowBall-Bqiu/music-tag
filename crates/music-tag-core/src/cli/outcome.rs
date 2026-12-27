@@ -52,11 +52,23 @@ fn classify(response: &Value) -> (&'static str, i32) {
             _ => ("failed", 1),
         };
     }
+    match data["migration_status"].as_str() {
+        Some("no_source" | "failed") => return ("failed", 1),
+        Some("partial") => return ("partial", 3),
+        _ => {}
+    }
     let mut success = ["succeeded", "files", "matches", "results", "items"]
         .iter()
         .map(|k| array(data, k).len())
         .sum::<usize>();
     let mut failures = array(data, "failed").len() + array(data, "errors").len();
+    if data["preview_id"].is_string()
+        && let Some(rows) = data["items"].as_array()
+    {
+        let invalid = rows.iter().filter(|row| row["error"].is_string()).count();
+        failures += invalid;
+        success -= invalid;
+    }
     if let Some(rows) = data.as_array() {
         for row in rows {
             if row["error"].is_string() {
@@ -80,53 +92,37 @@ fn classify(response: &Value) -> (&'static str, i32) {
     ("success", 0)
 }
 
-fn item_path(row: &Value) -> Option<&str> {
-    row.as_str()
-        .or_else(|| row["from"].as_str())
-        .or_else(|| row["path"].as_str())
-}
+use music_tag_core::summarize;
 
-fn path_key(path: &str) -> String {
-    if cfg!(windows) {
-        path.to_lowercase()
-    } else {
-        path.to_owned()
-    }
-}
-
-fn summarize(data: &mut Value, args: &Value) {
-    if !data["succeeded"].is_array() {
+fn desktop_pictures(data: &mut Value, compact: bool) {
+    if data["mime_type"].is_string()
+        && data["picture_type"].is_number()
+        && data["data"].is_string() != compact
+        && let Ok(picture) = serde_json::from_value::<music_tag_taglib::Picture>(data.clone())
+        && let Ok(converted) =
+            music_tag_taglib::with_compact_pictures(compact, || serde_json::to_value(picture))
+    {
+        data["data"] = converted["data"].clone();
         return;
     }
-    let done = ["succeeded", "failed", "uncertain"]
-        .iter()
-        .flat_map(|k| array(data, k))
-        .filter_map(item_path)
-        .map(path_key)
-        .collect::<std::collections::HashSet<_>>();
-    let pending: Vec<_> = ["paths", "items", "matches"]
-        .iter()
-        .flat_map(|k| array(args, k))
-        .filter_map(item_path)
-        .filter(|path| !done.contains(&path_key(path)))
-        .collect();
-    let partial = array(data, "succeeded")
-        .iter()
-        .filter(|row| row["partial"] == true)
-        .count();
-    data["summary"] = json!({
-        "succeeded":array(data,"succeeded").len()-partial,
-        "partial":partial, "failed":array(data,"failed").len(),
-        "uncertain":array(data,"uncertain").len(), "unreported":pending.len()
-    });
-    if !pending.is_empty() {
-        data["unreported"] = json!(pending);
+    match data {
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|v| desktop_pictures(v, compact)),
+        Value::Array(items) => items
+            .iter_mut()
+            .filter(|v| v.is_object() || v.is_array())
+            .for_each(|v| desktop_pictures(v, compact)),
+        _ => (),
     }
 }
 
 pub(super) fn print(opt: &Options, command: &str, args: &Value, result: Result<Value>) -> i32 {
     let mut response = result.unwrap_or_else(|e| json!({"ok":false,"error":e}));
     let (status, exit) = classify(&response);
+    if opt.mode == "desktop" && response["data"].is_object() {
+        desktop_pictures(&mut response["data"], opt.compact_pictures);
+    }
     if matches!(
         command,
         "settings_get" | "settings_save" | "migration_import"
@@ -175,7 +171,8 @@ mod tests {
         data["data"]["uncertain"] = json!([{"path":"B"}]);
         assert_eq!(classify(&data), ("uncertain", 5));
         summarize(&mut data["data"], &json!({"paths":["A","B","c"]}));
-        assert_eq!(data["data"]["unreported"], json!(["c"]));
+        assert_eq!(data["data"]["not_started"], json!(["c"]));
+        assert_eq!(data["data"]["summary"]["not_started"], 1);
     }
 
     #[test]

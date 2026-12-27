@@ -50,6 +50,9 @@ MT_API const char *mt_format(const mt_file *file);
 /* Optional ABI 1 getters for tag families present on disk. */
 MT_API size_t mt_tag_format_count(const mt_file *file);
 MT_API const char *mt_tag_format(const mt_file *file, size_t index);
+/* Select exported read-only text values. 0 = preferred, 1 = ID3v2, 2 = APE,
+   3 = ID3v1. Invalidates prior property string pointers for this handle only. */
+MT_API int mt_select_property_layer(mt_file *file, uint32_t layer);
 MT_API size_t mt_property_count(const mt_file *file);
 MT_API const char *mt_property_key(const mt_file *file, size_t index);
 MT_API size_t mt_property_value_count(const mt_file *file, size_t index);
@@ -72,6 +75,9 @@ MT_API int mt_add_picture(mt_file *file, const char *mime, uint32_t picture_type
 /* id3v2_version must be 3 or 4. Save modifies the path opened by mt_open.
  * The application should copy to a sibling temporary file and replace the
  * original after verifying the result when transactional saving is required. */
+/* MPEG field edits: 0 sync representable existing values, 1 primary only,
+ * 2 remove old layers. Full clear always removes all recognized layers. */
+MT_API int mt_set_layer_policy(mt_file *file, uint32_t mode);
 MT_API int mt_save(mt_file *file, uint32_t id3v2_version);
 
 #ifdef __cplusplus

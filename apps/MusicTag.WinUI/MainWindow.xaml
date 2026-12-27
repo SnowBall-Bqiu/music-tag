@@ -28,6 +28,50 @@
                     <ComboBox Grid.Row="1" Grid.Column="1" SelectedIndex="{x:Bind Mode, Mode=TwoWay}" HorizontalAlignment="Stretch" Padding="6,4"><ComboBoxItem local:L10n.Content="保留"/><ComboBoxItem local:L10n.Content="写入"/><ComboBoxItem local:L10n.Content="清空"/></ComboBox>
                 </Grid>
             </DataTemplate>
+            <DataTemplate x:Key="HistoryHeader">
+                <Grid Margin="12,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="148"/>
+                        <ColumnDefinition Width="155"/>
+                        <ColumnDefinition Width="142"/>
+                        <ColumnDefinition Width="143"/>
+                        <ColumnDefinition Width="72"/>
+                        <ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="57"/>
+                        <ColumnDefinition Width="178"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" local:L10n.Text="记录时间" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="1" local:L10n.Text="标题" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="2" local:L10n.Text="艺术家" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="3" local:L10n.Text="专辑" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="4" local:L10n.Text="年份" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="5" local:L10n.Text="音轨" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="6" local:L10n.Text="碟号" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="7" local:L10n.Text="备份状态" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                </Grid>
+            </DataTemplate>
+            <DataTemplate x:Key="HistoryRow" x:DataType="local:HistoryItem">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="148"/>
+                        <ColumnDefinition Width="155"/>
+                        <ColumnDefinition Width="142"/>
+                        <ColumnDefinition Width="143"/>
+                        <ColumnDefinition Width="72"/>
+                        <ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="57"/>
+                        <ColumnDefinition Width="178"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{x:Bind DisplayTime}" ToolTipService.ToolTip="{x:Bind DisplayTime}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="1" Text="{x:Bind Tag('TITLE')}" ToolTipService.ToolTip="{x:Bind Tag('TITLE')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="2" Text="{x:Bind Tag('ARTIST')}" ToolTipService.ToolTip="{x:Bind Tag('ARTIST')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="3" Text="{x:Bind Tag('ALBUM')}" ToolTipService.ToolTip="{x:Bind Tag('ALBUM')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="4" Text="{x:Bind Tag('DATE')}" ToolTipService.ToolTip="{x:Bind Tag('DATE')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="5" Text="{x:Bind Tag('TRACKNUMBER')}" ToolTipService.ToolTip="{x:Bind Tag('TRACKNUMBER')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="6" Text="{x:Bind Tag('DISCNUMBER')}" ToolTipService.ToolTip="{x:Bind Tag('DISCNUMBER')}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                    <TextBlock Grid.Column="7" Text="{x:Bind RestoreState}" ToolTipService.ToolTip="{x:Bind RestoreState}" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" VerticalAlignment="Center" FontSize="13"/>
+                </Grid>
+            </DataTemplate>
         </Grid.Resources>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Grid Padding="24,20,24,12" ColumnSpacing="24">
@@ -36,7 +80,7 @@
             <Grid Grid.Column="1" ColumnSpacing="8" MaxWidth="540" VerticalAlignment="Center">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <ComboBox x:Name="FilterFieldBox" MinWidth="105" SelectionChanged="OnFilterFieldChanged" SelectedValuePath="Tag"/>
-                <AutoSuggestBox x:Name="FilterBox" Grid.Column="1" Text="{Binding Filter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" local:L10n.Placeholder="筛选音乐" QueryIcon="Find" HorizontalAlignment="Stretch"/>
+                <AutoSuggestBox x:Name="FilterBox" AutomationProperties.AutomationId="LibraryFilter" Grid.Column="1" Text="{Binding Filter, Mode=OneWay}" TextChanged="OnFilterInput" QuerySubmitted="OnFilterSubmit" local:L10n.Placeholder="筛选音乐" QueryIcon="Find" HorizontalAlignment="Stretch"/>
             </Grid>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <ProgressRing IsActive="{Binding IsBusy}" Width="22" Height="22"/>
@@ -65,6 +109,7 @@
                 <AppBarButton local:L10n.Label="重新读取所选" Click="OnRefreshSelected" IsEnabled="{Binding HasSelection}"/>
                 <AppBarButton local:L10n.Label="批量操作历史" Click="OnOpenBatchHistory"/>
                 <AppBarButton local:L10n.Label="批量歌词和封面" Click="OnOpenBatchMedia" IsEnabled="{Binding HasSelection}"/>
+                <AppBarButton local:L10n.Label="上次的命名工具" Click="OnResumeNaming"/>
                 <AppBarButton local:L10n.Label="从文件名提取标签" Click="OnFilenameTags"/>
                 <AppBarButton local:L10n.Label="标签文本批处理" Click="OnTagTextTools"/>
                 <AppBarButton local:L10n.Label="多来源字段组合" Click="OnComposeSources"/>
@@ -74,6 +119,7 @@
                 <AppBarButton local:L10n.Label="元数据乱码修复预览" Click="OnTagRedecode"/>
                 <AppBarButton local:L10n.Label="从列表移除" Click="OnRemoveItems"/>
                 <AppBarButton local:L10n.Label="移到回收站…" Click="OnRecycleItems"/>
+                <AppBarButton local:L10n.Label="暂存草稿" Click="OnPendingDrafts"/>
                 <AppBarButton local:L10n.Label="移除全部标签…" Click="OnRemoveTags"/>
                 <AppBarButton local:L10n.Label="打开所在文件夹" Click="OnOpenDirectory"/>
                 <AppBarButton local:L10n.Label="在资源管理器中定位" Click="OnLocateFile" IsEnabled="{Binding HasSelection}"/>
@@ -84,7 +130,7 @@
             <Border BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                 <Grid RowSpacing="0">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <Grid Padding="16,12"><TextBlock local:L10n.Text="音乐文件" Style="{ThemeResource SubtitleTextBlockStyle}"/><TextBlock Text="{Binding LibraryInfo}" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></Grid>
+                    <Grid Padding="16,12"><TextBlock local:L10n.Text="音乐文件" Style="{ThemeResource SubtitleTextBlockStyle}"/><TextBlock AutomationProperties.AutomationId="LibrarySummary" Text="{Binding LibraryInfo}" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></Grid>
                     <ScrollViewer x:Name="HeaderScroll" Grid.Row="1" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" Background="{ThemeResource SubtleFillColorSecondaryBrush}"><Grid x:Name="FileHeader" Padding="34,0,16,0"/></ScrollViewer>
                     <ListView x:Name="FileList" Grid.Row="2" ItemsSource="{Binding Files}" SelectionMode="Extended" IsMultiSelectCheckBoxEnabled="True" SelectionChanged="OnFileSelectionChanged" IsEnabled="{Binding IsIdle}" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" Loaded="OnFileListLoaded">
                         <ListView.ContextFlyout>
@@ -134,7 +180,7 @@
                         <StackPanel Padding="16,0,16,16" Spacing="10">
                             <InfoBar IsOpen="{Binding HasPendingExports}" IsClosable="False" Severity="Informational"><TextBlock local:L10n.Text="已暂存歌词或封面文件，点击保存标签后输出；切换文件并放弃编辑会一并清除。" TextWrapping="Wrap"/></InfoBar>
                             <TextBlock local:L10n.Text="基本标签" FontWeight="SemiBold" FontSize="15"/>
-                            <TextBlock local:L10n.Text="保留原值 · 输入即写入 · 清空会删除标签。多值用英文分号分隔。" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock local:L10n.Text="输入即写入，清空会删除标签。艺术家、流派和创作者等多值字段用分号分隔，\; 表示名字中的分号。标题和备注按原文保存。" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <ItemsControl ItemsSource="{Binding PrimaryFields}" ItemTemplate="{StaticResource TagEditorTemplate}"/>
                             <ItemsControl ItemsSource="{Binding CompactFieldRows}"><ItemsControl.ItemTemplate><DataTemplate x:DataType="local:TagFieldPair"><Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><ContentControl Content="{x:Bind Left}" ContentTemplate="{StaticResource TagEditorTemplate}" HorizontalContentAlignment="Stretch"/><ContentControl Grid.Column="1" Content="{x:Bind Right}" ContentTemplate="{StaticResource TagEditorTemplate}" HorizontalContentAlignment="Stretch"/></Grid></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
                             <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4"/>
@@ -147,6 +193,11 @@
                             <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,6"/>
                             <TextBlock x:Name="CoverSection" local:L10n.Text="封面" FontWeight="SemiBold" FontSize="15"/>
                             <Border Height="170" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6"><Image Source="{Binding CoverImage}" Stretch="Uniform"/></Border>
+                            <ComboBox Visibility="{Binding MultiSelection}" SelectedIndex="{Binding PictureModeIndex, Mode=TwoWay}" HorizontalAlignment="Stretch">
+                                <ComboBoxItem local:L10n.Content="逐首追加，保留原图"/>
+                                <ComboBoxItem local:L10n.Content="只替换第一张正面封面"/>
+                                <ComboBoxItem local:L10n.Content="替换每首的全部封面"/>
+                            </ComboBox>
                             <ListView x:Name="CoverList" ItemsSource="{Binding Pictures}" MaxHeight="120" SelectionChanged="OnCoverSelection"><ListView.ItemTemplate><DataTemplate x:DataType="local:Picture"><TextBlock Text="{x:Bind Display}" TextTrimming="CharacterEllipsis"/></DataTemplate></ListView.ItemTemplate></ListView>
                             <StackPanel Orientation="Horizontal" Spacing="6"><Button local:L10n.Content="添加" Click="OnAddCover"/><Button local:L10n.Content="移除" Click="OnRemoveCover"/><Button local:L10n.Content="调整" Click="OnResizeCover"/><Button local:L10n.Content="导出" Click="OnExportCover"/><Button local:L10n.Content="类型" Click="OnCoverMetadata"/></StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="6">

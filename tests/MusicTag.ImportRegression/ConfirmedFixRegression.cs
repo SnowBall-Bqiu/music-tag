@@ -22,8 +22,8 @@ internal static class ConfirmedFixRegression
     private static void NoError(Fixture f) => Check(!f.Vm.HasError, f.Vm.Error);
     private static Task Select(Fixture f, string path) => f.Vm.SelectAsync(f.Vm.Files.Where(item => CoreClient.SamePath(item.Path, path)).ToArray());
     private static object Success(string path) => new { succeeded = new[] { new { path, warnings = Array.Empty<string>() } }, failed = Array.Empty<object>(), uncertain = Array.Empty<object>(), cancelled = false };
-    private static List<RenameItem> Rename(Fixture f, string path) => [new() { From = path, To = f.P("renamed.flac") }];
-    private static List<TagChangePreview> Tags(string path) => [new() { Path = path, Updates = new() { ["TITLE"] = ["preview title"] } }];
+    private static List<RenameItem> Rename(Fixture f, string path) => [new() { From = path, To = f.P("renamed.flac"), SourceVersion = "fixture", PlanId = "fixture-plan" }];
+    private static List<TagChangePreview> Tags(string path) => [new() { Path = path, SourceVersion = "fixture", Updates = new() { ["TITLE"] = ["preview title"] } }];
     private static Task TagPreview(Fixture f) => f.Vm.PreviewTagTransformAsync(["TITLE"], "replace", "old", "new", false);
     private static void NoWrite(Fixture f) => Check(!f.Core.Calls.Any(c => c.Command is "rename_apply" or "tags_apply" or "organize_apply"), "Invalid preview reached a modifying core command");
 
@@ -185,6 +185,6 @@ internal static class ConfirmedFixRegression
         var args = await CaptureSave(f);
         var exports = args.GetProperty("online_exports").EnumerateArray().ToArray();
         Check(exports.Single(e => e.GetProperty("field").GetString() == "LYRICS").GetProperty("text").GetString() == "[00:01.00]merged lyrics", "Lyrics export no longer follows source composition");
-        Check(exports.Single(e => e.GetProperty("field").GetString() == "COVER").GetProperty("picture").GetProperty("data").GetArrayLength() == 3, "Cover export no longer follows source composition");
+        Check(exports.Single(e => e.GetProperty("field").GetString() == "COVER").GetProperty("picture").GetProperty("data").GetBytesFromBase64().Length == 3, "Cover export no longer follows source composition");
     }
 }

@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+mod picture_bytes;
+pub use picture_bytes::with_compact_pictures;
 mod raw_id3;
 pub use raw_id3::{read_original_id3_text, OriginalId3Source, OriginalId3Text};
 
@@ -26,6 +28,9 @@ pub struct AudioFile {
     pub bits_per_sample: u32,
     #[serde(default)]
     pub tag_formats: Vec<String>,
+    /// Per-family text maps for mixed MPEG tags. Only present on full reads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tag_layers: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub tags: BTreeMap<String, Vec<String>>,
     pub pictures: Vec<Picture>,
 }
@@ -35,6 +40,7 @@ pub struct Picture {
     pub mime_type: String,
     pub picture_type: u32,
     pub description: String,
+    #[serde(with = "picture_bytes")]
     pub data: Vec<u8>,
 }
 
@@ -69,9 +75,37 @@ pub fn write(
     clear: bool,
     id3v2_version: u32,
 ) -> Result<(), String> {
+    write_with_layers(
+        path,
+        updates,
+        pictures,
+        clear,
+        id3v2_version,
+        LayerPolicy::Sync,
+    )
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+#[repr(u32)]
+pub enum LayerPolicy {
+    #[default]
+    Sync = 0,
+    Primary = 1,
+    RemoveLegacy = 2,
+}
+
+pub fn write_with_layers(
+    path: &Path,
+    updates: &BTreeMap<String, Option<Vec<String>>>,
+    pictures: Option<&[Picture]>,
+    clear: bool,
+    id3v2_version: u32,
+    layers: LayerPolicy,
+) -> Result<(), String> {
     validate(updates, pictures, id3v2_version)?;
     check_file(path)?;
-    native::write(path, updates, pictures, clear, id3v2_version)
+    native::write(path, updates, pictures, clear, id3v2_version, layers)
 }
 
 fn check_file(path: &Path) -> Result<(), String> {
@@ -140,6 +174,7 @@ mod native {
         _: Option<&[Picture]>,
         _: bool,
         _: u32,
+        _: LayerPolicy,
     ) -> Result<(), String> {
         Err(UNSUPPORTED.into())
     }
