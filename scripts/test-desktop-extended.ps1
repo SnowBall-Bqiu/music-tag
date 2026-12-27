@@ -265,8 +265,15 @@ function Test-RiffdenDesktopDisconnect {
         try{
           $responseTask=$client.StandardOutput.ReadToEndAsync()
           $clock=[Diagnostics.Stopwatch]::StartNew()
-          do {Start-Sleep -Milliseconds 8} until($client.HasExited -or (Get-Item -LiteralPath $songs[0]).Length -ne $startSize -or $clock.Elapsed.TotalSeconds -gt 12)
-          if($client.HasExited -or $clock.Elapsed.TotalSeconds -gt 12) {throw "No active batch for $scenario"}
+          $first = [IO.FileInfo]::new($songs[0])
+          do {
+              Start-Sleep -Milliseconds 8
+              # Windows can briefly hide the path while replacing this file.
+              # Treat only the observed, replaced file as a completed write.
+              $first.Refresh()
+              $firstWritten = $first.Exists -and $first.Length -ne $startSize
+          } until($client.HasExited -or $firstWritten -or $clock.Elapsed.TotalSeconds -gt 12)
+          if($client.HasExited -or !$firstWritten) {throw "No active batch for $scenario"}
           if($scenario -eq 'disconnect'){
             $client.Kill()
           }else{
@@ -280,6 +287,7 @@ function Test-RiffdenDesktopDisconnect {
              $status=Invoke-RiffdenCheck @('task','status',$task)
              $busy=$null -ne $status.PSObject.Properties['request_id'] -and $null -ne $status.request_id
           }while($busy -and $clock.Elapsed.TotalSeconds -lt 20)
+           if ($busy) { throw "Desktop did not finish $scenario" }
           $committed=@($songs|Where-Object {(Get-Item -LiteralPath $_).Length -ne $startSize})
           Write-Host "Case $scenario task $($status.state) changed $($committed.Count) total $($songs.Count)"
           if($scenario -eq 'disconnect'){

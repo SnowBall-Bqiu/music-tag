@@ -1,0 +1,1426 @@
+{
+  "local_date": "2026-12-27",
+  "project": "Riffden 2.0.0",
+  "packages": {
+    "source": {
+      "commit": "12f8921c2b0a35dec8769aae5258e9cb3058da31",
+      "archive_sha256": "21eea9df363fa223e9f880dcf40fc309fd6e340d8087ca2154dab38801f62944",
+      "files": 200
+    },
+    "win-x64": {
+      "sha256": "fb15dc60ad2dab6d374b2d709cd46967de749d6c30139924065e2b26a89717cf",
+      "bytes": 105071945,
+      "files": 544,
+      "cli_sha256": "dfdeac838f1231324790ca370f3486c6712a34536ac5b77fbaeac0488799d08c",
+      "artifact": "dist/releases/Riffden-2.0.0-win-x64-12f8921.zip"
+    },
+    "linux-x64": {
+      "sha256": "4a01b3d156d127b72b14f1e656be1beb2fabe8e9b6eb8ab4284ee4c39adc2a38",
+      "bytes": 7321382,
+      "files": 20,
+      "cli_sha256": "4443d1d350f0b1b67f3b4f3ec2575fb4dfdb3bf7ebe738ae4c9913c3222c73b7",
+      "artifact": "dist/releases/Riffden-2.0.0-linux-x64-12f8921/MusicTag-Linux-x64.tar.gz"
+    }
+  },
+  "audit": {
+    "ids": [
+      "F01",
+      "F02",
+      "F03",
+      "F04",
+      "F05",
+      "F06",
+      "F07",
+      "F08",
+      "F09",
+      "F10",
+      "F11",
+      "F12",
+      "F13",
+      "F14",
+      "F15",
+      "F16",
+      "F17",
+      "R01",
+      "R02",
+      "R03",
+      "R04",
+      "R05",
+      "R06",
+      "R07",
+      "R08",
+      "R09",
+      "R10",
+      "R11",
+      "R12",
+      "R13",
+      "U01",
+      "U02",
+      "U03",
+      "U04",
+      "U05",
+      "U06",
+      "U07",
+      "U08",
+      "U09",
+      "U10",
+      "U11",
+      "U12",
+      "U13",
+      "U14",
+      "U15",
+      "U16",
+      "M01",
+      "M02",
+      "M03",
+      "M04",
+      "M05",
+      "M06",
+      "M07",
+      "M08",
+      "M09",
+      "M10",
+      "M11",
+      "M12",
+      "M13",
+      "M14",
+      "M15",
+      "M16",
+      "M17",
+      "M18",
+      "S01",
+      "S02",
+      "S03",
+      "S04",
+      "S05",
+      "S06",
+      "S07",
+      "S08",
+      "S09",
+      "S10",
+      "S11",
+      "S12",
+      "S13",
+      "S14",
+      "S15",
+      "S16",
+      "S17",
+      "S18",
+      "D01",
+      "D02",
+      "D03",
+      "D04",
+      "D05",
+      "D06",
+      "D07",
+      "D08",
+      "D09",
+      "D10",
+      "D11",
+      "D12",
+      "D13"
+    ],
+    "by_severity": {
+      "P0": 3,
+      "P1": 37,
+      "P2": 48,
+      "P3": 7
+    },
+    "planned_cases": [
+      "A01",
+      "B01",
+      "B02",
+      "B03",
+      "B04",
+      "B05",
+      "B06",
+      "C01",
+      "C02",
+      "C03",
+      "C04",
+      "C05",
+      "C06",
+      "B07",
+      "C13",
+      "C14",
+      "C15",
+      "C16",
+      "A04",
+      "A05",
+      "C07",
+      "C08",
+      "C09",
+      "C10",
+      "C11",
+      "C12",
+      "A02",
+      "A03",
+      "A06",
+      "A07",
+      "A08"
+    ]
+  },
+  "legacy_migration": {
+    "counts": {
+      "adopted": 47,
+      "preserved": 2,
+      "unsupported": 1,
+      "archived": 2
+    },
+    "decisions": {
+      "AlwaysShowIconInNofiArea": [
+        {
+          "status": "adopted",
+          "target": "always_show_tray_icon"
+        }
+      ],
+      "AutoMatchTagsCondition": [
+        {
+          "status": "adopted",
+          "target": "auto_match_options.field_options"
+        }
+      ],
+      "AutoMatchTagsWebSearchThreadCount": [
+        {
+          "status": "adopted",
+          "target": "auto_match_options.network_concurrency"
+        }
+      ],
+      "CheckForUpdatesOnStartup": [
+        {
+          "status": "preserved",
+          "target": "check_updates_on_startup"
+        }
+      ],
+      "CombTagsInfo_SourceItemList": [
+        {
+          "status": "adopted",
+          "target": "source_field_priority.TITLE"
+        },
+        {
+          "status": "adopted",
+          "target": "source_field_priority.ARTIST"
+        },
+        {
+          "status": "adopted",
+          "target": "source_field_priority.ALBUM"
+        },
+        {
+          "status": "adopted",
+          "target": "source_field_priority.DATE"
+        },
+        {
+          "status": "adopted",
+          "target": "source_field_priority.TRACKNUMBER"
+        },
+        {
+          "status": "adopted",
+          "target": "source_field_priority.DISCNUMBER"
+        },
+        {
+          "status": "adopted",
+          "target": "source_field_priority.GENRE"
+        },
+        {
+          "status": "adopted",
+          "target": "source_field_priority.COMMENT"
+        }
+      ],
+      "CombTagsSearchOverwriteOptions": [
+        {
+          "status": "adopted",
+          "target": "online_application_options.field_options.ALBUM.overwrite"
+        },
+        {
+          "status": "adopted",
+          "target": "online_application_options.field_options.TITLE.overwrite"
+        }
+      ],
+      "CommentTagWrite163Key": [
+        {
+          "status": "unsupported"
+        }
+      ],
+      "ConnectorsArtists": [
+        {
+          "status": "adopted",
+          "target": "artist_connector"
+        }
+      ],
+      "ConnectorsLyricAndTLyric": [
+        {
+          "status": "adopted",
+          "target": "lyric_translation_connector"
+        }
+      ],
+      "DatabaseVersion": [
+        {
+          "status": "archived"
+        }
+      ],
+      "DontDownloadLyricWithInstrumentInTitle": [
+        {
+          "status": "adopted",
+          "target": "auto_match_options.skip_instrumental_lyrics"
+        },
+        {
+          "status": "adopted",
+          "target": "online_application_options.skip_instrumental_lyrics"
+        }
+      ],
+      "FileFilterByDuration": [
+        {
+          "status": "adopted",
+          "target": "minimum_duration_seconds"
+        }
+      ],
+      "FileFilterIgnoreVideoFile": [
+        {
+          "status": "adopted",
+          "target": "file_filter_ignore_video"
+        }
+      ],
+      "FilenameCustomPattern": [
+        {
+          "status": "adopted",
+          "target": "filename_custom_pattern"
+        }
+      ],
+      "FilenameRelCondition": [
+        {
+          "status": "adopted",
+          "target": "filename_tags_template"
+        },
+        {
+          "status": "adopted",
+          "target": "filename_workspace"
+        },
+        {
+          "status": "adopted",
+          "target": "rename_sidecars"
+        }
+      ],
+      "FilenameRelRegexCondition": [
+        {
+          "status": "adopted",
+          "target": "filename_tags_expression"
+        },
+        {
+          "status": "adopted",
+          "target": "filename_tags_groups"
+        }
+      ],
+      "FilenameRelSelectedTab": [
+        {
+          "status": "adopted",
+          "target": "filename_tags_regex"
+        },
+        {
+          "status": "adopted",
+          "target": "filename_workspace"
+        }
+      ],
+      "FilterListViewKeyword": [
+        {
+          "status": "adopted",
+          "target": "file_filter_text"
+        }
+      ],
+      "FilterListViewType": [
+        {
+          "status": "adopted",
+          "target": "file_filter_field"
+        }
+      ],
+      "ID3v2Version": [
+        {
+          "status": "adopted",
+          "target": "id3v2_version"
+        }
+      ],
+      "IgnoreCheckSpecAppVersion": [
+        {
+          "status": "adopted",
+          "target": "ignored_update_version"
+        }
+      ],
+      "ItunesSearchParams_Country": [
+        {
+          "status": "adopted",
+          "target": "itunes_country"
+        }
+      ],
+      "Language": [
+        {
+          "status": "adopted",
+          "target": "language"
+        }
+      ],
+      "LastVersionCode": [
+        {
+          "status": "archived"
+        }
+      ],
+      "ListviewColumnHeader": [
+        {
+          "status": "adopted",
+          "target": "column_widths"
+        },
+        {
+          "status": "adopted",
+          "target": "visible_columns"
+        }
+      ],
+      "LyricDownload_DeleteHeadTag": [
+        {
+          "status": "adopted",
+          "target": "online_application_options.lyric_cleanup.remove_headers"
+        },
+        {
+          "status": "adopted",
+          "target": "auto_match_options.lyric_cleanup.remove_headers"
+        }
+      ],
+      "LyricDownload_DeleteLinesOfBlankText": [
+        {
+          "status": "adopted",
+          "target": "online_application_options.lyric_cleanup.remove_blank_lines"
+        },
+        {
+          "status": "adopted",
+          "target": "auto_match_options.lyric_cleanup.remove_blank_lines"
+        }
+      ],
+      "LyricDownload_DownloadTrans_ChineseConvMode": [
+        {
+          "status": "adopted",
+          "target": "online_application_options.lyric_cleanup.translation_script"
+        },
+        {
+          "status": "adopted",
+          "target": "auto_match_options.lyric_cleanup.translation_script"
+        }
+      ],
+      "LyricDownload_DownloadTrans_DontDownloadOrigLyric": [
+        {
+          "status": "adopted",
+          "target": "lyric_translation_mode"
+        }
+      ],
+      "LyricDownload_DownloadTrans_Enable": [
+        {
+          "status": "adopted",
+          "target": "lyric_translation_mode"
+        }
+      ],
+      "LyricDownload_DownloadTrans_LyricFormat": [
+        {
+          "status": "adopted",
+          "target": "lyric_translation_mode"
+        }
+      ],
+      "LyricDownload_ReformatTimetag": [
+        {
+          "status": "adopted",
+          "target": "online_application_options.lyric_cleanup.normalize_timestamps"
+        },
+        {
+          "status": "adopted",
+          "target": "auto_match_options.lyric_cleanup.normalize_timestamps"
+        }
+      ],
+      "LyricDownload_RemoveTimetag": [
+        {
+          "status": "adopted",
+          "target": "online_application_options.lyric_cleanup.remove_timestamps"
+        },
+        {
+          "status": "adopted",
+          "target": "auto_match_options.lyric_cleanup.remove_timestamps"
+        }
+      ],
+      "LyricInfo_SourceItemList": [
+        {
+          "status": "adopted",
+          "target": "source_field_priority.LYRICS"
+        }
+      ],
+      "MainFormPosSizeInfo": [
+        {
+          "status": "adopted",
+          "target": "window_placement"
+        }
+      ],
+      "MinimizeToNotiArea": [
+        {
+          "status": "adopted",
+          "target": "minimize_to_tray"
+        }
+      ],
+      "OverwritePictureboxPicture": [
+        {
+          "status": "adopted",
+          "target": "picture_add_mode"
+        }
+      ],
+      "PictureFormatLimits": [
+        {
+          "status": "adopted",
+          "target": "cover_write_format"
+        }
+      ],
+      "PictureInfo_SourceItemList": [
+        {
+          "status": "adopted",
+          "target": "source_field_priority.COVER"
+        }
+      ],
+      "PictureResolutionLimits": [
+        {
+          "status": "adopted",
+          "target": "cover_max_dimension"
+        }
+      ],
+      "PictureSizeLimitsKB": [
+        {
+          "status": "adopted",
+          "target": "max_cover_bytes"
+        }
+      ],
+      "RestrictFileExts": [
+        {
+          "status": "adopted",
+          "target": "restrict_extensions"
+        }
+      ],
+      "SaveLrcDirectory": [
+        {
+          "status": "adopted",
+          "target": "lyrics_directory"
+        }
+      ],
+      "SaveLrcFileDefaultEncoding": [
+        {
+          "status": "adopted",
+          "target": "lyrics_encoding"
+        }
+      ],
+      "SaveLrcFilenameFormat": [
+        {
+          "status": "adopted",
+          "target": "lyrics_filename_pattern"
+        }
+      ],
+      "SaveLrcWhileSaveTags": [
+        {
+          "status": "adopted",
+          "target": "save_sidecar_lyrics"
+        }
+      ],
+      "SaveTagsKeepUpdateTime": [
+        {
+          "status": "adopted",
+          "target": "keep_modified_time"
+        }
+      ],
+      "SearchCondition_UseAlbum": [
+        {
+          "status": "adopted",
+          "target": "search_use_album"
+        }
+      ],
+      "SearchCondition_UseArtist": [
+        {
+          "status": "adopted",
+          "target": "search_use_artist"
+        }
+      ],
+      "SearchCondition_UseOnlyFilename": [
+        {
+          "status": "adopted",
+          "target": "search_use_filename"
+        }
+      ],
+      "SortSetting": [
+        {
+          "status": "adopted",
+          "target": "file_sort_key"
+        },
+        {
+          "status": "adopted",
+          "target": "file_sort_descending"
+        }
+      ],
+      "WebSearchItemsLimit": [
+        {
+          "status": "preserved",
+          "target": "online_search_limit"
+        }
+      ]
+    }
+  },
+  "windows": {
+    "rust_unique_tests": 123,
+    "original_reproducer": {
+      "checks": 38,
+      "reproduced": 0,
+      "cases": [
+        "F01",
+        "F02/lyrics",
+        "F02/cover",
+        "F03",
+        "F04",
+        "F05",
+        "F07",
+        "F12",
+        "F14",
+        "F08",
+        "S09/fields",
+        "S09/empty",
+        "F09",
+        "F10",
+        "F11",
+        "R01",
+        "R03",
+        "R04",
+        "R07",
+        "M04",
+        "M05",
+        "M06",
+        "M09",
+        "M10",
+        "M11",
+        "M12",
+        "R02/tags",
+        "R02/rename",
+        "control/batch",
+        "M15",
+        "M16",
+        "M17",
+        "M18",
+        "S01",
+        "S02",
+        "S17",
+        "S07",
+        "S04"
+      ]
+    },
+    "winui_call_layer": 75,
+    "interop": 9,
+    "transport_timeout_cases": 4,
+    "format_per_extension": {
+      ".mp3": 13,
+      ".aac": 13,
+      ".flac": 13,
+      ".ogg": 13,
+      ".opus": 13,
+      ".m4a": 13,
+      ".ape": 13,
+      ".wv": 13,
+      ".mpc": 13,
+      ".wma": 13,
+      ".dsf": 13,
+      ".dff": 13,
+      ".tta": 13,
+      ".aiff": 13,
+      ".wav": 13,
+      ".tak": 13,
+      ".aif": 13,
+      ".aifc": 13,
+      ".mp4": 13
+    },
+    "independent_mutagen_1_47_0": 16,
+    "protection_cli_calls": 587,
+    "protection_data_receipts": 55,
+    "desktop_receipt_operations": [
+      "batch_apply",
+      "desktop_instances",
+      "editor_cover",
+      "editor_discard",
+      "editor_get",
+      "editor_history",
+      "editor_lyrics",
+      "editor_save",
+      "editor_set",
+      "history",
+      "list_all",
+      "list_clear",
+      "list_columns",
+      "list_filter",
+      "list_get",
+      "list_import",
+      "list_invert",
+      "list_refresh",
+      "list_remove",
+      "list_select",
+      "list_selected",
+      "list_sort",
+      "match_candidate",
+      "match_select",
+      "match_stage",
+      "match_status",
+      "online_preview",
+      "online_stage",
+      "organize_preview",
+      "playback_follow",
+      "playback_pause",
+      "playback_play",
+      "playback_seek",
+      "playback_status",
+      "playback_volume",
+      "read",
+      "recycle",
+      "rename_apply",
+      "rename_preview",
+      "review_close",
+      "review_edit",
+      "review_open",
+      "review_replace",
+      "review_select",
+      "review_source",
+      "review_stage",
+      "review_status",
+      "review_undo",
+      "save",
+      "settings_get",
+      "settings_save",
+      "source_merge_preview",
+      "source_merge_stage",
+      "task_begin",
+      "task_cancel",
+      "task_end",
+      "task_status",
+      "undo",
+      "undo_batch",
+      "window_details",
+      "window_folder",
+      "window_hide",
+      "window_locate",
+      "window_show",
+      "window_status"
+    ],
+    "desktop_receipt_count": 65,
+    "actual_cancel": {
+      "duplicate": 0,
+      "failed": 0,
+      "interrupted": 1,
+      "not_started": 1,
+      "partial": 0,
+      "skipped": 0,
+      "succeeded": 1,
+      "total": 3,
+      "uncertain": 0,
+      "unchanged": 0,
+      "unreported": 0,
+      "written": 1
+    },
+    "actual_filter_latency": [
+      {
+        "rows": 10000,
+        "milliseconds": 288,
+        "peak_working_set_bytes": 427593728
+      },
+      {
+        "rows": 10,
+        "milliseconds": 317,
+        "peak_working_set_bytes": 427659264
+      },
+      {
+        "rows": 0,
+        "milliseconds": 316,
+        "peak_working_set_bytes": 427671552
+      },
+      {
+        "rows": 10000,
+        "milliseconds": 317,
+        "peak_working_set_bytes": 427921408
+      },
+      {
+        "rows": 1,
+        "milliseconds": 314,
+        "peak_working_set_bytes": 427921408
+      }
+    ],
+    "audio_copy_fixtures": 4,
+    "localization_source_keys": 834,
+    "localization_templates": 910,
+    "one_mib_cover_request_bytes": 1398260,
+    "provider_tests_peak_working_set_bytes": {
+      "tests::concurrent_metadata_queries_share_the_actual_http_response": 13197312,
+      "flight::tests::simultaneous_album_artwork_calls_share_a_single_transfer": 8232960
+    }
+  },
+  "linux": {
+    "rust_unique_tests": 127,
+    "original_reproducer": {
+      "checks": 38,
+      "reproduced": 0,
+      "cases": [
+        "F01",
+        "F02/lyrics",
+        "F02/cover",
+        "F03",
+        "F04",
+        "F05",
+        "F07",
+        "F12",
+        "F14",
+        "F08",
+        "S09/fields",
+        "S09/empty",
+        "F09",
+        "F10",
+        "F11",
+        "R01",
+        "R03",
+        "R04",
+        "R07",
+        "M04",
+        "M05",
+        "M06",
+        "M09",
+        "M10",
+        "M11",
+        "M12",
+        "R02/tags",
+        "R02/rename",
+        "control/batch",
+        "M15",
+        "M16",
+        "M17",
+        "M18",
+        "S01",
+        "S02",
+        "S17",
+        "S07",
+        "S04"
+      ]
+    },
+    "format_per_extension": {
+      ".mp3": 13,
+      ".aac": 13,
+      ".flac": 13,
+      ".ogg": 13,
+      ".opus": 13,
+      ".m4a": 13,
+      ".ape": 13,
+      ".wv": 13,
+      ".mpc": 13,
+      ".wma": 13,
+      ".dsf": 13,
+      ".dff": 13,
+      ".tta": 13,
+      ".aiff": 13,
+      ".wav": 13,
+      ".tak": 13,
+      ".aif": 13,
+      ".aifc": 13,
+      ".mp4": 13
+    },
+    "independent_mutagen_1_47_0": 16,
+    "protection_cli_calls": 588,
+    "protection_data_receipts": 54
+  },
+  "command_surface": {
+    "original_operations_with_catalog_entry": [
+      "scan",
+      "read",
+      "save",
+      "history",
+      "undo",
+      "recycle",
+      "rename_preview",
+      "rename_apply",
+      "organize_preview",
+      "organize_apply",
+      "filename_tags_preview",
+      "filename_transform_preview",
+      "tags_transform_preview",
+      "tags_redecode_preview",
+      "tags_apply",
+      "search",
+      "fetch_details",
+      "source_merge_preview",
+      "online_preview",
+      "batch_match",
+      "batch_apply",
+      "cover_import",
+      "cover_download",
+      "cover_export",
+      "cover_resize",
+      "lyrics_transform",
+      "lyrics_timeline",
+      "lyrics_replace_lines",
+      "lyrics_merge",
+      "lyrics_import",
+      "lyrics_export",
+      "info",
+      "pending_moves",
+      "text_encodings",
+      "text_redecode",
+      "settings_get",
+      "settings_save",
+      "migration_import",
+      "check_update"
+    ],
+    "windows": {
+      "declared": 106,
+      "checked_receipts": [
+        "batch apply",
+        "batch check",
+        "batch cleanup",
+        "batch history",
+        "batch preview",
+        "batch retry",
+        "batch undo",
+        "cover download",
+        "cover export",
+        "cover import",
+        "cover resize",
+        "cover search",
+        "desktop instances",
+        "editor cover",
+        "editor discard",
+        "editor get",
+        "editor history",
+        "editor lyrics",
+        "editor save",
+        "editor set",
+        "files confirm",
+        "files pending",
+        "files recycle",
+        "info",
+        "list all",
+        "list clear",
+        "list columns",
+        "list filter",
+        "list get",
+        "list import",
+        "list invert",
+        "list refresh",
+        "list remove",
+        "list select",
+        "list selected",
+        "list sort",
+        "lyrics export",
+        "lyrics find",
+        "lyrics import",
+        "lyrics merge",
+        "lyrics replace-lines",
+        "lyrics timeline",
+        "lyrics transform",
+        "match apply",
+        "match candidate",
+        "match preview",
+        "match select",
+        "match stage",
+        "match status",
+        "migration import",
+        "migration preview",
+        "online compose",
+        "online compose-stage",
+        "online details",
+        "online preview",
+        "online reference",
+        "online reference-resolve",
+        "online reference-set",
+        "online search",
+        "online stage",
+        "organize apply",
+        "organize preview",
+        "playback follow",
+        "playback pause",
+        "playback play",
+        "playback seek",
+        "playback status",
+        "playback volume",
+        "rename apply",
+        "rename preview",
+        "rename transform",
+        "review close",
+        "review edit",
+        "review open",
+        "review replace",
+        "review select",
+        "review source",
+        "review stage",
+        "review status",
+        "review undo",
+        "scan",
+        "settings get",
+        "settings set",
+        "tags apply",
+        "tags clear",
+        "tags from-filename",
+        "tags history",
+        "tags preview",
+        "tags read",
+        "tags redecode",
+        "tags set",
+        "tags transform",
+        "tags undo",
+        "task begin",
+        "task cancel",
+        "task end",
+        "task status",
+        "text encodings",
+        "text redecode",
+        "update check",
+        "window details",
+        "window folder",
+        "window hide",
+        "window locate",
+        "window show",
+        "window status"
+      ]
+    },
+    "linux": {
+      "declared": 59,
+      "checked_receipts": [
+        "batch apply",
+        "batch check",
+        "batch cleanup",
+        "batch history",
+        "batch preview",
+        "batch retry",
+        "batch undo",
+        "cover download",
+        "cover export",
+        "cover import",
+        "cover resize",
+        "cover search",
+        "desktop instances",
+        "files confirm",
+        "files pending",
+        "info",
+        "lyrics export",
+        "lyrics find",
+        "lyrics import",
+        "lyrics merge",
+        "lyrics replace-lines",
+        "lyrics timeline",
+        "lyrics transform",
+        "match apply",
+        "match preview",
+        "migration import",
+        "migration preview",
+        "online compose",
+        "online details",
+        "online preview",
+        "online reference",
+        "online reference-resolve",
+        "online reference-set",
+        "online search",
+        "organize apply",
+        "organize preview",
+        "rename apply",
+        "rename preview",
+        "rename transform",
+        "scan",
+        "settings get",
+        "settings set",
+        "tags apply",
+        "tags clear",
+        "tags from-filename",
+        "tags history",
+        "tags preview",
+        "tags read",
+        "tags redecode",
+        "tags set",
+        "tags transform",
+        "tags undo",
+        "task begin",
+        "task cancel",
+        "task end",
+        "task status",
+        "text encodings",
+        "text redecode"
+      ],
+      "unavailable_live_data_receipts": [
+        "update check"
+      ]
+    }
+  },
+  "live": {
+    "win-x64": [
+      {
+        "query": "Mozart",
+        "status": "partial",
+        "counts": {
+          "musicbrainz": 4,
+          "itunes": 2,
+          "netease": 4,
+          "kuwo": 4
+        },
+        "errors": [
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          },
+          {
+            "message": "kugou：服务证书与主机名不匹配，已中止连接",
+            "provider": "kugou"
+          },
+          {
+            "message": "Last.fm 官方接口需要应用 API key；请在设置中填入自己的 key，旧程序内置 key 不会被复用",
+            "provider": "lastfm"
+          },
+          {
+            "message": "vgmdb 请求超时",
+            "provider": "vgmdb"
+          }
+        ]
+      },
+      {
+        "query": "Beethoven",
+        "status": "partial",
+        "counts": {
+          "musicbrainz": 4,
+          "itunes": 2,
+          "netease": 4,
+          "kuwo": 4
+        },
+        "errors": [
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          },
+          {
+            "message": "kugou：服务证书与主机名不匹配，已中止连接",
+            "provider": "kugou"
+          },
+          {
+            "message": "Last.fm 官方接口需要应用 API key；请在设置中填入自己的 key，旧程序内置 key 不会被复用",
+            "provider": "lastfm"
+          },
+          {
+            "message": "vgmdb 请求超时",
+            "provider": "vgmdb"
+          }
+        ]
+      },
+      {
+        "details": "itunes",
+        "status": "success",
+        "error": null
+      },
+      {
+        "reference": "itunes",
+        "same_id": true,
+        "error": null
+      },
+      {
+        "kind": "song",
+        "status": "partial",
+        "counts": {
+          "itunes": 2
+        },
+        "modes": {
+          "itunes": "song",
+          "musicbrainz": "song",
+          "netease": "song",
+          "qq": "song"
+        },
+        "image_checked": "itunes",
+        "errors": [
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          }
+        ]
+      },
+      {
+        "kind": "album",
+        "status": "partial",
+        "counts": {
+          "itunes": 2,
+          "netease": 4
+        },
+        "modes": {
+          "itunes": "album",
+          "musicbrainz": "song_filter",
+          "netease": "album",
+          "qq": "song_filter"
+        },
+        "image_checked": "itunes",
+        "errors": [
+          {
+            "message": "MusicBrainz 暂时繁忙（HTTP 503），请稍后重试；已有搜索资料仍可填入",
+            "provider": "musicbrainz"
+          },
+          {
+            "message": "MusicBrainz：网络请求失败",
+            "provider": "musicbrainz"
+          },
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          }
+        ]
+      },
+      {
+        "kind": "artist",
+        "status": "success",
+        "counts": {
+          "itunes": 2,
+          "musicbrainz": 4,
+          "netease": 4,
+          "qq": 4
+        },
+        "modes": {
+          "itunes": "artist_albums",
+          "musicbrainz": "artist_albums",
+          "netease": "artist",
+          "qq": "artist"
+        },
+        "image_checked": "itunes",
+        "errors": []
+      },
+      {
+        "update_check": "success",
+        "status": "no_release",
+        "current_version": "2.0.0",
+        "available": false,
+        "error": null
+      }
+    ],
+    "linux-x64": [
+      {
+        "query": "Mozart",
+        "status": "partial",
+        "counts": {
+          "itunes": 2,
+          "kuwo": 4
+        },
+        "errors": [
+          {
+            "message": "MusicBrainz 暂时繁忙（HTTP 503），请稍后重试；已有搜索资料仍可填入",
+            "provider": "musicbrainz"
+          },
+          {
+            "message": "数据源响应缺少歌曲列表，接口可能已改变",
+            "provider": "netease"
+          },
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "qq"
+          },
+          {
+            "message": "kugou：服务证书与主机名不匹配，已中止连接",
+            "provider": "kugou"
+          },
+          {
+            "message": "Last.fm 官方接口需要应用 API key；请在设置中填入自己的 key，旧程序内置 key 不会被复用",
+            "provider": "lastfm"
+          },
+          {
+            "message": "无法连接 vgmdb 服务",
+            "provider": "vgmdb"
+          }
+        ]
+      },
+      {
+        "query": "Beethoven",
+        "status": "partial",
+        "counts": {
+          "itunes": 2,
+          "kuwo": 4
+        },
+        "errors": [
+          {
+            "message": "MusicBrainz 暂时繁忙（HTTP 503），请稍后重试；已有搜索资料仍可填入",
+            "provider": "musicbrainz"
+          },
+          {
+            "message": "数据源响应缺少歌曲列表，接口可能已改变",
+            "provider": "netease"
+          },
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          },
+          {
+            "message": "无法连接 kugou 服务",
+            "provider": "kugou"
+          },
+          {
+            "message": "Last.fm 官方接口需要应用 API key；请在设置中填入自己的 key，旧程序内置 key 不会被复用",
+            "provider": "lastfm"
+          },
+          {
+            "message": "无法连接 vgmdb 服务",
+            "provider": "vgmdb"
+          }
+        ]
+      },
+      {
+        "details": "itunes",
+        "status": "success",
+        "error": null
+      },
+      {
+        "reference": "itunes",
+        "same_id": false,
+        "error": {
+          "code": "provider",
+          "message": "无法连接数据源，请检查网络连接"
+        }
+      },
+      {
+        "kind": "song",
+        "status": "partial",
+        "counts": {
+          "itunes": 2
+        },
+        "modes": {
+          "itunes": "song",
+          "musicbrainz": "song",
+          "netease": "song",
+          "qq": "song"
+        },
+        "image_checked": "itunes",
+        "errors": [
+          {
+            "message": "MusicBrainz 暂时繁忙（HTTP 503），请稍后重试；已有搜索资料仍可填入",
+            "provider": "musicbrainz"
+          },
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "netease"
+          },
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          }
+        ]
+      },
+      {
+        "kind": "album",
+        "status": "partial",
+        "counts": {
+          "musicbrainz": 4
+        },
+        "modes": {
+          "itunes": "song_filter",
+          "musicbrainz": "album",
+          "netease": "song_filter",
+          "qq": "song_filter"
+        },
+        "image_checked": "none",
+        "errors": [
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "itunes"
+          },
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "itunes"
+          },
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "netease"
+          },
+          {
+            "message": "数据源响应缺少歌曲列表，接口可能已改变",
+            "provider": "netease"
+          },
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          }
+        ]
+      },
+      {
+        "kind": "artist",
+        "status": "partial",
+        "counts": {
+          "musicbrainz": 4
+        },
+        "modes": {
+          "itunes": "song_filter",
+          "musicbrainz": "artist_albums",
+          "netease": "song_filter",
+          "qq": "song_filter"
+        },
+        "image_checked": "none",
+        "errors": [
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "itunes"
+          },
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "netease"
+          },
+          {
+            "message": "数据源响应缺少歌曲列表，接口可能已改变",
+            "provider": "netease"
+          },
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "qq"
+          },
+          {
+            "message": "数据源返回错误码 2001，匿名接口可能受限或需要凭据",
+            "provider": "qq"
+          }
+        ]
+      },
+      {
+        "update_check": "failed",
+        "status": null,
+        "current_version": null,
+        "available": null,
+        "error": {
+          "code": "update",
+          "message": "无法连接 GitHub 更新服务，请检查网络"
+        }
+      },
+      {
+        "reference": "itunes",
+        "same_id": true,
+        "error": null,
+        "followup": true
+      },
+      {
+        "kind": "album",
+        "status": "failed",
+        "candidates": 0,
+        "image_checked": null,
+        "errors": [
+          {
+            "message": "无法连接数据源，请检查网络连接",
+            "provider": "itunes"
+          }
+        ],
+        "image_error": null,
+        "followup": true
+      },
+      {
+        "kind": "artist",
+        "status": "success",
+        "candidates": 15,
+        "image_checked": "itunes",
+        "errors": [],
+        "image_error": null,
+        "followup": true
+      },
+      {
+        "update_check": "failed",
+        "status": null,
+        "error": {
+          "code": "update",
+          "message": "无法连接 GitHub 更新服务，请检查网络"
+        },
+        "followup": true
+      }
+    ]
+  },
+  "desktop_acceptance_rerun": {
+    "failure": "The test's first-file stat ran while the path was being replaced",
+    "replacement_test_script": "scripts/test-desktop-extended.ps1",
+    "replacement_test_script_sha256": "678ba4e25c07afea9b62afd9f24527e1ebffbb31a0057a7974b16aa393418581",
+    "package_sha256": "fb15dc60ad2dab6d374b2d709cd46967de749d6c30139924065e2b26a89717cf",
+    "result": "passed"
+  }
+}
