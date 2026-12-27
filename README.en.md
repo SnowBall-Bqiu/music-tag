@@ -8,10 +8,10 @@
 
 | Topic | Files |
 | --- | --- |
-| Getting started | [中文说明](README.md) · [English guide](README.en.md) · [v2.0.0 release notes](docs/releases/v2.0.0.md) · [Downloads and checksums](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) · [Linux guide](scripts/linux-usage.md) |
+| Getting started | [中文说明](README.md) · [English guide](README.en.md) · [v2.0.1 release notes](docs/releases/v2.0.1.md) · [Downloads and checksums](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.1) · [Linux guide](scripts/linux-usage.md) |
 | Rights and privacy | [Software license](LICENSE) · [中文版权声明](COPYRIGHT.md) · [Copyright notice](COPYRIGHT.en.md) · [Privacy and network use](PRIVACY.md) · [Third-party notices](scripts/THIRD-PARTY-NOTICES.txt) |
 | Usage and automation | [Formats and commands](docs/capabilities.md) · [Riffden Skill](skills/riffden/SKILL.md) · [Examples](skills/riffden/references/usage.md) |
-| Development and tests | [WinUI development](apps/MusicTag.WinUI/README.md) · [Provider implementation](crates/music-tag-providers/README.md) · [Testing](TESTING.md) · [GitHub Actions](https://github.com/SnowBall-Bqiu/music-tag/actions) |
+| Development and tests | [WinUI development](apps/MusicTag.WinUI/README.md) · [Provider implementation](crates/music-tag-providers/README.md) · [Testing](TESTING.md) · [GitHub Actions](https://github.com/SnowBall-Bqiu/riffden/actions) |
 
 **Contents**
 
@@ -27,22 +27,22 @@ Windows x64 includes a desktop app and a command-line tool. The interface suppor
 
 ## Download and verify
 
-**If you installed the original v2.0.0 build (`d78dfb6`), download the reissue manually.** The tag and version number are still `v2.0.0`, so the app won’t flag this as an update. Get both the archive for your platform and its matching `.sha256` file from the [GitHub release page](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0). Linux users also need fresh copies of both files even though the filenames are unchanged. See the [bilingual release notes](docs/releases/v2.0.0.md).
+**Using v2.0.0? Please upgrade manually once.** The repository is now [Riffden](https://github.com/SnowBall-Bqiu/riffden). The old updater may reject the redirect from the previous address. Download both the archive and its matching `.sha256` file from the [v2.0.1 release page](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.1). Linux filenames are unchanged, so use a fresh directory. See the [bilingual release notes](docs/releases/v2.0.1.md).
 
 | Platform | Package | Checksum |
 | --- | --- | --- |
-| Windows x64 desktop and CLI | [Riffden-2.0.0-win-x64.zip](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64.zip) | [ZIP SHA-256](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64.zip.sha256) |
-| Linux x64 CLI | [MusicTag-Linux-x64.tar.gz](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz) | [TAR.GZ SHA-256](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz.sha256) |
+| Windows x64 desktop and CLI | [Riffden-2.0.1-win-x64.zip](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/Riffden-2.0.1-win-x64.zip) | [ZIP SHA-256](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/Riffden-2.0.1-win-x64.zip.sha256) |
+| Linux x64 CLI | [MusicTag-Linux-x64.tar.gz](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/MusicTag-Linux-x64.tar.gz) | [TAR.GZ SHA-256](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/MusicTag-Linux-x64.tar.gz.sha256) |
 
 **Windows** — Save the ZIP and its checksum in the same folder. Open PowerShell there, verify the archive and extract it into a new writable directory. Run `MusicTag.WinUI.exe` from that directory. The `MusicTag` filenames preserve compatibility with existing installations and scripts.
 
 ```powershell
-$zip = 'Riffden-2.0.0-win-x64.zip'
+$zip = 'Riffden-2.0.1-win-x64.zip'
 $expected = (Get-Content -LiteralPath "$zip.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
     throw 'SHA-256 mismatch'
 }
-Expand-Archive -LiteralPath $zip -DestinationPath .\Riffden-2.0.0-reissue
+Expand-Archive -LiteralPath $zip -DestinationPath .\Riffden-2.0.1
 ```
 
 **Linux** — Use a glibc-based x86_64 distribution with glibc, libgcc and libstdc++. The build targets Debian 12 as a baseline. Place both fresh downloads in a new directory and use `tar` to preserve executable permissions. Keep `music-tag-cli` and `libmusic_tag_native.so` together.
@@ -170,7 +170,7 @@ By default, data lives next to the running executable, including `MusicTag.setti
 
 ## Updates and connectivity
 
-With network access enabled, `music-tag-cli update check` checks GitHub for a stable release. It never downloads or installs an update. The app tries the release API first. After eligible connection or gateway failures, it can verify the version tag using GitHub’s official release page. Certificate failures, access denials and rate limits are reported. The check compares version numbers. Download this same-version reissue manually from the [release page](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0).
+With network access enabled, `music-tag-cli update check` checks GitHub for a stable release. It never downloads or installs an update. The app tries the release API first. After eligible connection or gateway failures, it can verify the version tag using GitHub’s official release page. Certificate failures, access denials and rate limits are reported. Starting with v2.0.1, Riffden uses the [new repository](https://github.com/SnowBall-Bqiu/riffden/releases/latest) directly and verifies the release tag.
 
 - If both `api.github.com` and `github.com` resolve to `127.0.0.1` inside Docker or WSL, the loopback address may point only to that environment. Local services on the host may be unreachable. Check DNS and proxy settings where the CLI runs.
 - The [cover archive service](https://musicbrainz.org/doc/Cover_Art_Archive/API) can redirect images to `archive.org`. A successful lookup does not guarantee an image download. A connection timeout and a release with no artwork have different causes.
@@ -193,7 +193,7 @@ For distribution, run `./scripts/build.ps1 -Configuration Release`. Each build u
 
 **Linux x64** — With Docker Desktop configured for Linux containers, run `./scripts/build-linux.ps1`. It builds and tests the standalone CLI and creates `MusicTag-Linux-x64/`, a TAR.GZ archive and its SHA-256 file under `dist/releases/`. The extracted CLI runs without Docker, Rust or a graphical desktop.
 
-Tests and packaging for this reissue run on [GitHub Actions](https://github.com/SnowBall-Bqiu/music-tag/actions). See [TESTING.md](TESTING.md) for the procedures. Historical records cover [feature migration](apps/MusicTag.WinUI/MIGRATION_STATUS.md), [95 findings and 31 planned items](docs/riffden-fixes-2026-12-27.md) and [verification of the original v2.0.0 build](docs/riffden-release-recheck-2026-12-27.md). The checksums and test results in that report apply only to the original build. Verify the new package with the freshly downloaded `.sha256` file.
+Build and test workflows are available on [GitHub Actions](https://github.com/SnowBall-Bqiu/riffden/actions). See [TESTING.md](TESTING.md) for the procedures. Historical records cover [feature migration](apps/MusicTag.WinUI/MIGRATION_STATUS.md), [95 findings and 31 planned items](docs/riffden-fixes-2026-12-27.md) and [verification of the original v2.0.0 build](docs/riffden-release-recheck-2026-12-27.md). The checksums and test results in that report apply only to the original build. Verify the new package with the freshly downloaded `.sha256` file.
 
 ## Acknowledgments and copyright
 

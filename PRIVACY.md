@@ -50,7 +50,7 @@ Riffden 优先在本机处理音乐。扫描本地文件、读写标签、编辑
 
 ### 更新检查和网络连接
 
-手动检查更新，或在桌面启用“启动时检查更新”后，Riffden 会通过 `api.github.com` 查询本项目的最新正式版本。部分连接或网关故障下，程序可能改查同一仓库的 [GitHub 最新发行页](https://github.com/SnowBall-Bqiu/music-tag/releases/latest)。程序在本机比较版本，不会在检查时上传音乐资料、自动下载安装包或安装更新。启动检查默认关闭，可在设置中更改。
+手动检查更新，或在桌面启用“启动时检查更新”后，Riffden 会通过 `api.github.com` 查询本项目的最新正式版本。部分连接或网关故障下，程序可能改查同一仓库的 [GitHub 最新发行页](https://github.com/SnowBall-Bqiu/riffden/releases/latest)。程序在本机比较版本，不会在检查时上传音乐资料、自动下载安装包或安装更新。启动检查默认关闭，可在设置中更改。
 
 服务方通常能看到连接的出口 IP 地址、请求时间、请求内容及包含应用版本的客户端标识。请求使用 HTTPS。配置代理时，代理可能获知目标主机和连接信息。`RIFFDEN_UPDATE_PROXY` 仅用于更新检查，`RIFFDEN_CAA_PROXY` 仅用于 Cover Art Archive 及其归档图片。请只使用可信代理。
 
@@ -117,7 +117,7 @@ The table lists eight music information sources and, separately, the Cover Art A
 
 ### Update checks and connections
 
-When you check for updates manually or enable the desktop startup check, Riffden requests the latest stable release for this project from `api.github.com`. Following certain connection or gateway failures, it may check the same repository's [latest release page on GitHub](https://github.com/SnowBall-Bqiu/music-tag/releases/latest). It compares versions locally. The check does not send music metadata, download installation packages or install updates. Startup checks are off by default and can be changed in settings.
+When you check for updates manually or enable the desktop startup check, Riffden requests the latest stable release for this project from `api.github.com`. Following certain connection or gateway failures, it may check the same repository's [latest release page on GitHub](https://github.com/SnowBall-Bqiu/riffden/releases/latest). It compares versions locally. The check does not send music metadata, download installation packages or install updates. Startup checks are off by default and can be changed in settings.
 
 A service can typically see the connection's public IP address, request time and contents, and a client identifier that includes the app version. Requests use HTTPS. A configured proxy may see the destination host and connection information. `RIFFDEN_UPDATE_PROXY` applies only to update checks. `RIFFDEN_CAA_PROXY` applies only to the Cover Art Archive and its archived images. Use only proxies you trust.
 

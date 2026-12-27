@@ -1092,8 +1092,8 @@ public sealed partial class MainWindow : Window
                 if (!ViewModel.HasError && Uri.TryCreate(ViewModel.UpdateUrl, UriKind.Absolute, out var uri)
                     && uri.Scheme == "https" && uri.Host == "github.com" && uri.IsDefaultPort
                     && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
-                    && (uri.AbsolutePath == "/SnowBall-Bqiu/music-tag/releases"
-                        || uri.AbsolutePath.StartsWith("/SnowBall-Bqiu/music-tag/releases/tag/", StringComparison.Ordinal)))
+                    && (uri.AbsolutePath == "/SnowBall-Bqiu/riffden/releases"
+                        || uri.AbsolutePath.StartsWith("/SnowBall-Bqiu/riffden/releases/tag/", StringComparison.Ordinal)))
                 {
                     release.NavigateUri = uri;
                     release.Visibility = Visibility.Visible;

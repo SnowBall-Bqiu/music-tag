@@ -403,7 +403,7 @@ static async Task StartupUpdatesRespectPreferences()
 static async Task ManualUpdatesClearOldResults()
 {
     var vm = new MainViewModel();
-    const string page = "https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.1.0";
+    const string page = "https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.1.0";
     vm.Core.Handlers["check_update"] = _ => Task.FromResult<object>(new
     {
         latest_version = "v2.1.0", message = "New release", url = page, source = "github_releases_latest"

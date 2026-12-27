@@ -3,7 +3,8 @@ members = ["crates/music-tag-core", "crates/music-tag-taglib", "crates/music-tag
 resolver = "2"
 
 [workspace.package]
-version = "2.0.0"
+version = "2.0.1"
+repository = "https://github.com/SnowBall-Bqiu/riffden"
 license = "AGPL-3.0-only"
 edition = "2024"
 rust-version = "1.88"

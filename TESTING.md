@@ -2,11 +2,11 @@
 
 ## 2026-12-27 当前验收入口
 
-本轮重发 `v2.0.0` 的编译、测试、打包和公开下载复核都在 [GitHub Actions](https://github.com/SnowBall-Bqiu/music-tag/actions/workflows/verification.yml) 执行。对应提交和验收任务链接见[发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0)。[逐项修复表](docs/riffden-fixes-2026-12-27.md)覆盖 95 条问题和 31 项原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。[初版验收记录](docs/riffden-release-recheck-2026-12-27.md)保留了旧构建 `d78dfb6` 的结果和校验值。
+当前版本为 [v2.0.1](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.1)。仓库更名后，程序、桌面发布页入口和打包脚本统一使用 [SnowBall-Bqiu/riffden](https://github.com/SnowBall-Bqiu/riffden)。[上版 v2.0.0](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.0) 的构建和验收记录仅对应上版附件。[逐项修复表](docs/riffden-fixes-2026-12-27.md)覆盖 95 条问题和 31 项原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。[初版验收记录](docs/riffden-release-recheck-2026-12-27.md)保留了旧构建 `d78dfb6` 的结果和校验值。
 
 ### 线上验收流程
 
-常规推送和拉取请求会执行文档、构建与离线回归。完整验收无需保留临时分支。在 GitHub 的 [Riffden release verification](https://github.com/SnowBall-Bqiu/music-tag/actions/workflows/verification.yml) 页面选择 **Run workflow**，选中 `main` 后启动。此模式也会执行桌面、实网及双平台交付检查，不会自动发布。独立验收分支 `riffden-acceptance-*` 的推送使用相同的完整流程。
+常规推送和拉取请求会执行文档、构建与离线回归。推送到 `main` 时，两个平台各自保留程序包和校验文件 1 天。完整验收保留 14 天，无需保留临时分支。在 GitHub 的 [Riffden release verification](https://github.com/SnowBall-Bqiu/riffden/actions/workflows/verification.yml) 页面选择 **Run workflow**，选中 `main` 后启动。此模式也会执行桌面、实网及双平台交付检查，不会自动发布。独立验收分支 `riffden-acceptance-*` 的推送使用相同的完整流程。
 
 - `documents` 核对问题编号、计划条目、发布附件链接、两份 README 的文件索引、图片及章节锚点。编号对照仅验证覆盖范围，不能代替行为测试。
 - `windows` 和 `linux` 使用锁定依赖构建发行包，在解包后验证命令、设置迁移、终端声明、文件保护、19 种格式、独立读取和原始复现用例。四份 FLAC 副本由 TagLib 测试样本与合成数据构成。Linux 另在无网络的 Debian 12、13 精简容器内使用普通用户执行写入、读回和撤销。
@@ -16,7 +16,7 @@
 
 ### 开发者复现说明
 
-以下命令供开发者了解各流程和复现特定历史环境。重发使用线上产物。Windows x64 需要项目所用的 Rust、.NET 10、VS C++ 工具链及 Python 3.11 以上版本。TagLib 测试素材解压到 `.build/deps`，所有写入都使用临时副本。
+以下命令供开发者了解各流程和复现特定历史环境。发布使用线上构建产物。Windows x64 需要项目所用的 Rust、.NET 10、VS C++ 工具链及 Python 3.11 以上版本。TagLib 测试素材解压到 `.build/deps`，所有写入都使用临时副本。
 
 ```powershell
 cargo fetch --locked

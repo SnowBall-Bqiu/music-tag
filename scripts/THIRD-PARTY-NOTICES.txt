@@ -2,7 +2,7 @@ Riffden
 
 Riffden is free software under the GNU Affero General Public License,
 version 3 only (AGPL-3.0-only). It comes without warranty. See LICENSE.
-Source and build scripts: https://github.com/SnowBall-Bqiu/music-tag
+Source and build scripts: https://github.com/SnowBall-Bqiu/riffden
 For a build identified by a Git revision, use that revision of the repository.
 The music-tag-taglib Rust crate retains its existing MIT license.
 For content rights, platform independence, privacy and copyright reports,

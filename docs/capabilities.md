@@ -1,6 +1,6 @@
 # Riffden 格式、字段与命令
 
-版本 2.0.0，核心 ABI 1，命令目录版本 1。
+版本 2.0.1，核心 ABI 1，命令目录版本 1。
 此页由 `scripts/update-capabilities.py` 读取 `music-tag-cli schema` 生成。可用 `music-tag-cli schema tags set` 等命令查看参数、枚举、条件、示例与结果字段。
 
 ## 扫描与选择器支持 19 个后缀

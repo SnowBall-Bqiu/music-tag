@@ -1961,7 +1961,7 @@
   },
   "actions": {
     "run": 52048050878,
-    "web": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52048050878",
+    "web": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52048050878",
     "branch": "riffden-acceptance-20261227",
     "source": "d78dfb6ad502eb6dd8935e80074135556474a705",
     "remote_main": "c7458e78d2e517b96acd9f7be6100bf71d158ccc",
@@ -1970,7 +1970,7 @@
       {
         "name": "windows",
         "id": 160932233553,
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52048050878/job/160932233553",
+        "url": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52048050878/job/160932233553",
         "started": "2026-12-27T03:03:17.0000000Z",
         "status": "completed",
         "result": "success",
@@ -2032,7 +2032,7 @@
       {
         "name": "linux",
         "id": 160932233802,
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52048050878/job/160932233802",
+        "url": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52048050878/job/160932233802",
         "started": "2026-12-27T03:03:18.0000000Z",
         "status": "completed",
         "result": "success",
@@ -2131,13 +2131,13 @@
   "publication": {
     "id": 499130819,
     "name": "Riffden v2.0.0 · 给每首歌一个小窝 / A Cozy Home for Every Song (｡･ω･｡)ﾉ",
-    "url": "https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0",
+    "url": "https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.0",
     "published_at": "2026-12-27T03:24:26Z",
     "tag": "v2.0.0",
     "commit": "d78dfb6ad502eb6dd8935e80074135556474a705",
     "latest_release": 499130819,
     "main": "c7458e78d2e517b96acd9f7be6100bf71d158ccc",
-    "ci": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52048050878",
+    "ci": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52048050878",
     "body_hash": "18572a48e85ecd5e25c7b33c2b3f631982558a06cdaae7feb30c184f9f8ba65a",
     "assets": [
       {
@@ -2145,28 +2145,28 @@
         "name": "MusicTag-Linux-x64.tar.gz",
         "size": 7336174,
         "digest": "sha256:fb8fa9e4db1efbc446858d67e26889807c2edae23c2025f39af27d8640cee394",
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz"
+        "url": "https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz"
       },
       {
         "id": 950058148,
         "name": "MusicTag-Linux-x64.tar.gz.sha256",
         "size": 92,
         "digest": "sha256:32a1ea2eca451e9bca6bc50f90835babc2a51b12177d4208aa46828884419a46",
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz.sha256"
+        "url": "https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz.sha256"
       },
       {
         "id": 950058122,
         "name": "Riffden-2.0.0-win-x64-d78dfb6.zip",
         "size": 105106101,
         "digest": "sha256:a6f8a894780d502cf07705066415027e8cfb8ea9964a3e847d37c66d06f6797b",
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64-d78dfb6.zip"
+        "url": "https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.0/Riffden-2.0.0-win-x64-d78dfb6.zip"
       },
       {
         "id": 950058140,
         "name": "Riffden-2.0.0-win-x64-d78dfb6.zip.sha256",
         "size": 100,
         "digest": "sha256:0256bd3d64ead8e080adda495b9566fdc6a416116f7a91fa08629a3ca0be2fd1",
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64-d78dfb6.zip.sha256"
+        "url": "https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.0/Riffden-2.0.0-win-x64-d78dfb6.zip.sha256"
       }
     ],
     "draft_and_public_downloads_compared_byte_for_byte": true,
@@ -2177,7 +2177,7 @@
         "status": "up_to_date",
         "available": false,
         "name": "Riffden v2.0.0 · 给每首歌一个小窝 / A Cozy Home for Every Song (｡･ω･｡)ﾉ",
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0",
+        "url": "https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.0",
         "published_at": "2026-12-27T03:24:26Z"
       },
       "linux_diagnostic_route": {
@@ -2186,7 +2186,7 @@
         "current_version": "2.0.0",
         "available": false,
         "latest_version": "v2.0.0",
-        "url": "https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0",
+        "url": "https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.0",
         "name": "Riffden v2.0.0 · 给每首歌一个小窝 / A Cozy Home for Every Song (｡･ω･｡)ﾉ",
         "checked": [
           "update check"
@@ -2196,10 +2196,10 @@
         "channel_errors": []
       }
     },
-    "tag_ci_url": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52050285364",
+    "tag_ci_url": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52050285364",
     "tag_ci": {
       "run": 52050285364,
-      "web": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52050285364",
+      "web": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52050285364",
       "tag": "v2.0.0",
       "source": "d78dfb6ad502eb6dd8935e80074135556474a705",
       "conclusion": "success",
@@ -2207,7 +2207,7 @@
         {
           "name": "windows",
           "id": 160939469031,
-          "url": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52050285364/job/160939469031",
+          "url": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52050285364/job/160939469031",
           "status": "completed",
           "result": "success",
           "running": [],
@@ -2216,7 +2216,7 @@
         {
           "name": "linux",
           "id": 160939469217,
-          "url": "https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52050285364/job/160939469217",
+          "url": "https://github.com/SnowBall-Bqiu/riffden/actions/runs/52050285364/job/160939469217",
           "status": "completed",
           "result": "success",
           "running": [],

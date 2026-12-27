@@ -56,7 +56,9 @@ impl From<bool> for LyricNeeds {
 const USER_AGENT: &str = concat!(
     "MusicTagRust/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/SnowBall-Bqiu/music-tag)"
+    " (",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
 );
 const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 /// Covers exceeding 12 MiB are rejected before they reach the tag writer.

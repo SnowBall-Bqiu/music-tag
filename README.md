@@ -8,10 +8,10 @@
 
 | 想了解什么 | 相关文件 |
 | --- | --- |
-| 使用与下载 | [中文说明](README.md) · [English guide](README.en.md) · [v2.0.0 版本说明](docs/releases/v2.0.0.md) · [下载与校验文件](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) · [Linux 使用说明](scripts/linux-usage.md) |
+| 使用与下载 | [中文说明](README.md) · [English guide](README.en.md) · [v2.0.1 版本说明](docs/releases/v2.0.1.md) · [下载与校验文件](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.1) · [Linux 使用说明](scripts/linux-usage.md) |
 | 版权与隐私 | [软件许可证](LICENSE) · [版权声明](COPYRIGHT.md) · [Copyright notice](COPYRIGHT.en.md) · [隐私说明](PRIVACY.md) · [第三方组件声明](scripts/THIRD-PARTY-NOTICES.txt) |
 | 操作与自动化 | [格式和命令](docs/capabilities.md) · [Riffden Skill](skills/riffden/SKILL.md) · [操作示例](skills/riffden/references/usage.md) |
-| 开发与测试 | [WinUI 开发](apps/MusicTag.WinUI/README.md) · [音乐源实现](crates/music-tag-providers/README.md) · [测试说明](TESTING.md) · [GitHub Actions](https://github.com/SnowBall-Bqiu/music-tag/actions) |
+| 开发与测试 | [WinUI 开发](apps/MusicTag.WinUI/README.md) · [音乐源实现](crates/music-tag-providers/README.md) · [测试说明](TESTING.md) · [GitHub Actions](https://github.com/SnowBall-Bqiu/riffden/actions) |
 
 **章节目录**
 
@@ -27,22 +27,22 @@ Windows x64 提供桌面版和命令行工具，界面可选简体中文、繁�
 
 ## 下载与校验
 
-**已安装初版 v2.0.0（`d78dfb6`）的用户，请手动重新下载。** 本次重新发布沿用 `v2.0.0` 标签，版本号相同，应用内的更新检查不会提示此次替换。请从 [GitHub 发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 重新下载对应平台的程序包和同名 `.sha256` 文件。Linux 包名没有变化，也要重新下载这两个文件。详见[双语版本说明](docs/releases/v2.0.0.md)。
+**使用 v2.0.0 的朋友，请手动升级一次。** 项目仓库已更名为 [Riffden](https://github.com/SnowBall-Bqiu/riffden)。旧版检查更新时可能会拒绝旧地址的跳转。请从 [v2.0.1 发布页](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.1) 重新下载程序包和对应的 `.sha256` 文件。Linux 的包名与上版相同，请放在新目录中。详见[双语版本说明](docs/releases/v2.0.1.md)。
 
 | 平台 | 程序包 | 校验文件 |
 | --- | --- | --- |
-| Windows x64 桌面版与 CLI | [Riffden-2.0.0-win-x64.zip](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64.zip) | [ZIP 的 SHA-256](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64.zip.sha256) |
-| Linux x64 CLI | [MusicTag-Linux-x64.tar.gz](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz) | [TAR.GZ 的 SHA-256](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz.sha256) |
+| Windows x64 桌面版与 CLI | [Riffden-2.0.1-win-x64.zip](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/Riffden-2.0.1-win-x64.zip) | [ZIP 的 SHA-256](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/Riffden-2.0.1-win-x64.zip.sha256) |
+| Linux x64 CLI | [MusicTag-Linux-x64.tar.gz](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/MusicTag-Linux-x64.tar.gz) | [TAR.GZ 的 SHA-256](https://github.com/SnowBall-Bqiu/riffden/releases/download/v2.0.1/MusicTag-Linux-x64.tar.gz.sha256) |
 
 **Windows**　把 ZIP 和校验文件放在同一个目录，在该目录打开 PowerShell。校验通过后，完整解压到新的可写目录，运行 `MusicTag.WinUI.exe`。保留 `MusicTag` 文件名是为了兼容已有安装和脚本。
 
 ```powershell
-$zip = 'Riffden-2.0.0-win-x64.zip'
+$zip = 'Riffden-2.0.1-win-x64.zip'
 $expected = (Get-Content -LiteralPath "$zip.sha256" -Raw).Trim().Split(' ')[0]
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
     throw 'SHA-256 mismatch'
 }
-Expand-Archive -LiteralPath $zip -DestinationPath .\Riffden-2.0.0-reissue
+Expand-Archive -LiteralPath $zip -DestinationPath .\Riffden-2.0.1
 ```
 
 **Linux**　使用基于 glibc 的 x86_64 发行版，构建基线为 Debian 12。系统须有 glibc、libgcc 和 libstdc++。将新下载的压缩包和校验文件放入同一个新目录，用 `tar` 保留执行权限，保持 `music-tag-cli` 与 `libmusic_tag_native.so` 同目录。
@@ -170,7 +170,7 @@ state="$HOME/.local/share/riffden"
 
 ## 更新与连接
 
-允许联网后，`music-tag-cli update check` 可以查询 GitHub 正式版，不会自动下载安装。程序先请求发行 API。遇到符合条件的连接或网关故障时，还可以通过 GitHub 官方发行页核对正式版标签。证书校验失败、访问被拒绝或限流时会报告错误。更新检查比较版本号，同一版本的重新发布请到[发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0)手动下载。
+允许联网后，`music-tag-cli update check` 可以查询 GitHub 正式版，不会自动下载安装。程序先请求发行 API。遇到符合条件的连接或网关故障时，还可以通过 GitHub 官方发行页核对正式版标签。证书校验失败、访问被拒绝或限流时会报告错误。从 v2.0.1 起，程序直接访问[新仓库的发布页](https://github.com/SnowBall-Bqiu/riffden/releases/latest)，并核对返回的版本标签。
 
 - Docker 或 WSL 中若 `api.github.com` 与 `github.com` 都解析到 `127.0.0.1`，该地址可能只指向当前环境，无法连接宿主机的服务。在运行程序的环境中检查域名解析和代理设置。
 - [封面档案服务](https://musicbrainz.org/doc/Cover_Art_Archive/API)可能把请求转到 `archive.org`。能访问检索入口仍可能取不到图片。连接超时与发行版缺图是不同情况。
@@ -193,7 +193,7 @@ Rust 负责标签、联网、文件操作、备份、历史和设置。桌面使
 
 **Linux x64**　在支持 Linux 容器的 Docker Desktop 中运行 `./scripts/build-linux.ps1`。它会构建并测试独立 CLI，在 `dist/releases/` 下生成 `MusicTag-Linux-x64/`、TAR.GZ 和 SHA-256 文件。运行已解压的 CLI 不需要 Docker、Rust 或图形桌面。
 
-本次重新发布的测试和打包流程在 [GitHub Actions](https://github.com/SnowBall-Bqiu/music-tag/actions) 运行，步骤见 [TESTING.md](TESTING.md)。历史记录包括[功能迁移清单](apps/MusicTag.WinUI/MIGRATION_STATUS.md)、[95 条问题与 31 项计划](docs/riffden-fixes-2026-12-27.md)及[初版 v2.0.0 的验收报告](docs/riffden-release-recheck-2026-12-27.md)。初版报告中的校验值和实测结果只对应当时的构建。请用本次下载的 `.sha256` 核对新包。
+项目的构建和测试流程见 [GitHub Actions](https://github.com/SnowBall-Bqiu/riffden/actions)，步骤见 [TESTING.md](TESTING.md)。历史记录包括[功能迁移清单](apps/MusicTag.WinUI/MIGRATION_STATUS.md)、[95 条问题与 31 项计划](docs/riffden-fixes-2026-12-27.md)及[初版 v2.0.0 的验收报告](docs/riffden-release-recheck-2026-12-27.md)。初版报告中的校验值和实测结果只对应当时的构建。请用本次下载的 `.sha256` 核对新包。
 
 ## 致谢与版权
 

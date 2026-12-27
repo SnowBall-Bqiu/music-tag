@@ -1,6 +1,6 @@
 # Riffden 2.0.0 初版发布验收
 
-> 本文记录初版 `d78dfb6`，下表校验值只适用于当时的文件。重发仍使用 `v2.0.0` 标签，请按[新版发布说明](releases/v2.0.0.md)从 [GitHub 发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 重新下载程序包和对应校验文件。
+> 本文与[配套 JSON](riffden-recheck-2026-12-27.json)记录初版 `d78dfb6`。仓库链接已按新名称更新，旧校验值和文件名仅适用于当时的归档。参阅 [v2.0.0 重发说明](releases/v2.0.0.md)或[下载 v2.0.1](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.1)。
 
 2026-12-27 · [原始调查](riffden-audit-2026-12-26.md) · [95 条修复和 31 项计划的逐项对照](riffden-fixes-2026-12-27.md) · [本轮机器可读证据](riffden-recheck-2026-12-27.json) · [复测步骤](../TESTING.md)
 
@@ -12,13 +12,13 @@
 
 ## 正式发布与回验
 
-[Riffden v2.0.0 · 给每首歌一个小窝 / A Cozy Home for Every Song (｡･ω･｡)ﾉ](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 于 2026-12-27 03:24 UTC 公开。当时 GitHub 的最新正式版本接口指向该条目，标签 `v2.0.0` 和本地取回的标签均指向 `d78dfb6ad502eb6dd8935e80074135556474a705`。初版双语说明与当时的线上正文一致。按取回的标签重新导出 212 个源码及仓库文件，归档与本地验收所用源码逐字节一致。
+[Riffden v2.0.0 · 给每首歌一个小窝 / A Cozy Home for Every Song (｡･ω･｡)ﾉ](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.0) 于 2026-12-27 03:24 UTC 公开。当时 GitHub 的最新正式版本接口指向该条目，标签 `v2.0.0` 和本地取回的标签均指向 `d78dfb6ad502eb6dd8935e80074135556474a705`。初版双语说明与当时的线上正文一致。按取回的标签重新导出 212 个源码及仓库文件，归档与本地验收所用源码逐字节一致。
 
 从草稿和公开下载地址分别取回 Windows ZIP、Linux TAR.GZ 和各自的校验文件。四个附件的长度、SHA-256 和全部字节均与本地验收文件一致。发布后 Windows 默认网络查询与 Linux 临时诊断通道均读到 `latest_version=v2.0.0`、`status=up_to_date`、`available=false`，标题及链接正确。下文的 `no_release` 是发布之前的测试记录。本机 Docker 和 WSL 默认网络仍有回环地址限制。
 
 ## 交付归档
 
-两端使用公开验收分支的同一份[源码快照](https://github.com/SnowBall-Bqiu/music-tag/commit/d78dfb6ad502eb6dd8935e80074135556474a705)。已与本地功能提交 `3248d62` 比对，应用、核心、原生桥、依赖锁、构建与测试文件一致。公开分支没有附带私人音乐、凭据、测试日志或本地报告。远端 `main` 保持原样。
+两端使用公开验收分支的同一份[源码快照](https://github.com/SnowBall-Bqiu/riffden/commit/d78dfb6ad502eb6dd8935e80074135556474a705)。已与本地功能提交 `3248d62` 比对，应用、核心、原生桥、依赖锁、构建与测试文件一致。公开分支没有附带私人音乐、凭据、测试日志或本地报告。远端 `main` 保持原样。
 
 | 平台 | 初版归档名称 | SHA-256 |
 | --- | --- | --- |
@@ -37,10 +37,10 @@ Windows 解压到一个新的可写目录后运行 `MusicTag.WinUI.exe` 或 `mus
 | --- | --- |
 | 默认 Docker 网络与 WSL Debian 13 | 两处 `update check` 均返回明确的连接错误。要在本机直接使用这项功能，运行环境须能正确访问 GitHub API 或受信任的代理。 |
 | 同一份 Linux 归档，临时诊断通道 | 成功。仅将这次更新查询的加密流量转到本机已有的 GitHub 入口。Linux 客户端用测试进程指定的已受信任证书验证 TLS。通道和证书均未打入归档。 |
-| [GitHub 托管 Ubuntu 环境](https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52048050878/job/160932233802) | 直接查询成功。发布前返回 `no_release`，当前版本为 `2.0.0`。这个状态表示未读到正式发行版，与已经比对并确认是最新版的 `up_to_date` 有区别。 |
+| [GitHub 托管 Ubuntu 环境](https://github.com/SnowBall-Bqiu/riffden/actions/runs/52048050878/job/160932233802) | 直接查询成功。发布前返回 `no_release`，当前版本为 `2.0.0`。这个状态表示未读到正式发行版，与已经比对并确认是最新版的 `up_to_date` 有区别。 |
 | Windows 实测 | 公开稳定版查询和专辑图的严格检查均通过，发布前状态为 `no_release`。 |
 
-在前一轮托管实测中，GitHub 曾限制匿名查询。保留了[该次失败](https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52047357511/job/160930019405)和本轮成功的区别。发行程序只提供检查和打开版本页的入口，不自动安装。
+在前一轮托管实测中，GitHub 曾限制匿名查询。保留了[该次失败](https://github.com/SnowBall-Bqiu/riffden/actions/runs/52047357511/job/160930019405)和本轮成功的区别。发行程序只提供检查和打开版本页的入口，不自动安装。
 
 ### S12、C11 封面
 
@@ -79,7 +79,7 @@ Linux 默认网络下按歌曲、专辑、艺人三种模式均取到实际图�
 
 本次 Windows 命令启动正常，未重现最初的 `0xC0000142`。最初的系统故障缺少可定位的事件记录，无法确定具体触发因素。WinUI 构建为 0 警告、0 错误。构建工具另有一条 .NET SDK 工作负载检查提示。单独复核时沙箱不能打开 Windows 服务控制管理器，本机只读检查正常。未更新或改动系统组件。
 
-[发布前验收分支](https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52048050878)和[发布后 v2.0.0 标签](https://github.com/SnowBall-Bqiu/music-tag/actions/runs/52050285364)均在同一提交完成验证，两轮的 Windows 和 Linux 作业全部成功。按工作流配置，Linux 实网检查在验收分支执行且通过，在标签复跑中跳过。发布后的版本识别另用实际程序验证。
+[发布前验收分支](https://github.com/SnowBall-Bqiu/riffden/actions/runs/52048050878)和[发布后 v2.0.0 标签](https://github.com/SnowBall-Bqiu/riffden/actions/runs/52050285364)均在同一提交完成验证，两轮的 Windows 和 Linux 作业全部成功。按工作流配置，Linux 实网检查在验收分支执行且通过，在标签复跑中跳过。发布后的版本识别另用实际程序验证。
 
 本地 Windows 还运行了需要真实显示器、资源管理器、回收站、默认查看器和播放器的交互用例。托管 CI 的桌面脚本语法检查与本地真实窗口实测分别记录。
 

@@ -12,7 +12,7 @@ Riffden 是一款采用 Rust 和 WinUI 3 的开源音乐标签与音乐库整理
 
 Riffden 项目代码采用 [GNU Affero 通用公共许可证第 3 版](LICENSE)（`AGPL-3.0-only`）。在遵守许可证的条件下，你可以使用软件，包括商业使用，也可以修改和分发软件。分发软件或通过网络向用户提供修改版时，请核对许可证关于保留声明、提供对应源代码等适用要求。本声明不对开源许可证授予的权利附加限制。
 
-`music-tag-taglib` Rust 组件保留原有的 MIT 许可。TagLib、zlib、utfcpp、OpenCC 及其他第三方组件和词典各自适用其许可证。源码仓库中的组件声明位于 `scripts/THIRD-PARTY-NOTICES.txt`。发行包根目录提供 `THIRD-PARTY-NOTICES.txt`、`DEPENDENCIES.txt` 和 `licenses/`。可在[项目仓库](https://github.com/SnowBall-Bqiu/music-tag)按构建对应的版本或提交查找源码与构建脚本。
+`music-tag-taglib` Rust 组件保留原有的 MIT 许可。TagLib、zlib、utfcpp、OpenCC 及其他第三方组件和词典各自适用其许可证。源码仓库中的组件声明位于 `scripts/THIRD-PARTY-NOTICES.txt`。发行包根目录提供 `THIRD-PARTY-NOTICES.txt`、`DEPENDENCIES.txt` 和 `licenses/`。可在[项目仓库](https://github.com/SnowBall-Bqiu/riffden)按构建对应的版本或提交查找源码与构建脚本。
 
 ## 第三方资料、服务与商标
 

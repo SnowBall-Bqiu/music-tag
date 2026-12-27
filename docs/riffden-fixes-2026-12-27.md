@@ -1,6 +1,6 @@
 # Riffden 95 条修复与统一验收
 
-> 本页保留 `12f8921` 首轮验收证据。初次公开发布的记录见[初版验收](riffden-release-recheck-2026-12-27.md)。请从 [v2.0.0 发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 获取重发程序包、校验文件和对应的线上验收结果。
+> 本页保留 `12f8921` 首轮验收证据。初次公开发布的记录见[初版验收](riffden-release-recheck-2026-12-27.md)。[v2.0.0 发布页](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.0)保留重发程序包及对应的线上验收结果。仓库更名后请使用 [v2.0.1](https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.0.1)。
 
 本记录沿用原调查编号，覆盖文件保护、预览与提交、桌面草稿、媒体处理、设置和发行。原调查记录修复前的行为，以下记录修复结果及复验依据。 [原调查报告](riffden-audit-2026-12-26.md)
 

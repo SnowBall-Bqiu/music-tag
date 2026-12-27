@@ -92,7 +92,7 @@ def update_probe(call, version, checked):
     assert detail["available"] is (detail["status"] == "update_available")
     assert detail["available"] is (numbers(tag) > numbers(version))
     assert detail["source"] in {"github_api", "github_releases_latest"}
-    assert detail["url"] == f"https://github.com/SnowBall-Bqiu/music-tag/releases/tag/{tag}"
+    assert detail["url"] == f"https://github.com/SnowBall-Bqiu/riffden/releases/tag/{tag}"
     return True
 
 

@@ -22,7 +22,7 @@ jobs:
     if: github.ref_type != 'tag'
     outputs:
       # A normal main push runs offline checks. Manual main and acceptance runs also contact providers.
-      full: ${{ github.repository == 'SnowBall-Bqiu/music-tag' && (startsWith(github.ref, 'refs/heads/riffden-acceptance-') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && 'true' || 'false' }}
+      full: ${{ github.repository == 'SnowBall-Bqiu/riffden' && (startsWith(github.ref, 'refs/heads/riffden-acceptance-') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && 'true' || 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -131,14 +131,14 @@ jobs:
           python docs/riffden-audit-repro.py $cli --strict --during-write --fixtures $tak $mp3
 
       - name: Preserve the verified Windows archive and checksum
-        if: matrix.task == 'package' && needs.documents.outputs.full == 'true'
+        if: matrix.task == 'package' && (needs.documents.outputs.full == 'true' || github.ref == 'refs/heads/main')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64
           path: release-assets/
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ needs.documents.outputs.full == 'true' && 14 || 1 }}
 
   linux:
     needs: documents
@@ -186,14 +186,14 @@ jobs:
               "debian:$image" sh /inputs/test-linux-runtime.sh "$version"
           done
       - name: Preserve the verified Linux archive and checksum
-        if: needs.documents.outputs.full == 'true'
+        if: needs.documents.outputs.full == 'true' || github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x64
           path: .build/package-linux/MusicTag-Linux-x64.tar.gz*
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ needs.documents.outputs.full == 'true' && 14 || 1 }}
 
   desktop:
     if: needs.documents.outputs.full == 'true'
@@ -310,7 +310,7 @@ jobs:
           retention-days: 14
 
   published:
-    if: github.repository == 'SnowBall-Bqiu/music-tag' && github.ref_type == 'tag'
+    if: github.repository == 'SnowBall-Bqiu/riffden' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

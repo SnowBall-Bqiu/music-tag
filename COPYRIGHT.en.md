@@ -12,7 +12,7 @@ Some features and workflows draw on the design of [《音乐标签》 (MusicTag)
 
 Riffden's project code is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Subject to its terms, you may use the software, including commercially, and modify and redistribute it. When distributing the software or making a modified version available to users over a network, check the applicable requirements for preserving notices and providing corresponding source code. This notice imposes no additional restrictions on the rights granted by the open-source license.
 
-The `music-tag-taglib` Rust crate retains its MIT license. TagLib, zlib, utfcpp, OpenCC and other third-party components and dictionaries retain their respective licenses. In the source repository, the component notice is at `scripts/THIRD-PARTY-NOTICES.txt`. A release package includes `THIRD-PARTY-NOTICES.txt`, `DEPENDENCIES.txt` and `licenses/` at its root. For source code and build scripts, see the version or commit matching the build in the [project repository](https://github.com/SnowBall-Bqiu/music-tag).
+The `music-tag-taglib` Rust crate retains its MIT license. TagLib, zlib, utfcpp, OpenCC and other third-party components and dictionaries retain their respective licenses. In the source repository, the component notice is at `scripts/THIRD-PARTY-NOTICES.txt`. A release package includes `THIRD-PARTY-NOTICES.txt`, `DEPENDENCIES.txt` and `licenses/` at its root. For source code and build scripts, see the version or commit matching the build in the [project repository](https://github.com/SnowBall-Bqiu/riffden).
 
 ## Third-party material, services and trademarks
 

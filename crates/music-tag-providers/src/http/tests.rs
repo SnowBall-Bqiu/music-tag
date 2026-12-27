@@ -132,7 +132,7 @@ async fn github_retries_gateway_errors_but_preserves_distinct_terminal_states() 
 
 #[tokio::test]
 async fn a_single_official_page_check_can_recover_an_outage_but_never_follows_locations() {
-    const WEB: &str = "302 Found\r\nLocation: https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.1.0\r\nContent-Length: 0\r\n\r\n";
+    const WEB: &str = "302 Found\r\nLocation: https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.1.0\r\nContent-Length: 0\r\n\r\n";
     let api = Fixture::serve(&[BUSY]).await;
     let web = Fixture::serve(&[WEB, OK]).await;
     let result = network::with_network_concurrency(
@@ -148,7 +148,7 @@ async fn a_single_official_page_check_can_recover_an_outage_but_never_follows_lo
     assert_eq!(result["tag_name"], "v2.1.0");
     assert_eq!(
         result["html_url"],
-        "https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.1.0"
+        "https://github.com/SnowBall-Bqiu/riffden/releases/tag/v2.1.0"
     );
 
     let healthy = Fixture::serve(&[OK]).await;
@@ -182,7 +182,7 @@ async fn web_release_rejects_ambiguous_redirects_and_cannot_invent_a_version() {
     for reply in [
         OK,
         "302 Found\r\nLocation: /wrong/repo/releases/tag/v3.0.0\r\nContent-Length: 0\r\n\r\n",
-        "302 Found\r\nLocation: /SnowBall-Bqiu/music-tag/releases/tag/v3.0.0\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n",
+        "302 Found\r\nLocation: /SnowBall-Bqiu/riffden/releases/tag/v3.0.0\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n",
     ] {
         let web = Fixture::serve(&[reply, OK]).await;
         let error = fetch_release(&client(), api.url.as_str(), web.url.as_str())

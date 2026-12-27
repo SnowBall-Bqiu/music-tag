@@ -13,9 +13,10 @@ import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+PACKAGE = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
+VERSION = PACKAGE["version"]
 TAG = f"v{VERSION}"
-REPO = "SnowBall-Bqiu/music-tag"
+REPO = PACKAGE["repository"].removeprefix("https://github.com/")
 WIN = f"Riffden-{VERSION}-win-x64.zip"
 LINUX = "MusicTag-Linux-x64.tar.gz"
 FILES = {f + suffix for f in (WIN, LINUX) for suffix in ("", ".sha256")}
@@ -36,6 +37,7 @@ def digest(path):
 
 
 def audit():
+    assert PACKAGE["repository"] == "https://github.com/SnowBall-Bqiu/riffden"
     baseline = (ROOT / "docs/riffden-audit-2026-12-26.md").read_text(encoding="utf-8")
     report = (ROOT / "docs/riffden-fixes-2026-12-27.md").read_text(encoding="utf-8")
     original = re.findall(r"^\| ([FRUMSD]\d{2}) \| (P\d)\b", baseline, re.M)

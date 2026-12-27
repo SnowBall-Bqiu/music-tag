@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use std::{sync::OnceLock, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
-const RELEASES: &str = "https://github.com/SnowBall-Bqiu/music-tag/releases";
-const LATEST: &str = "https://github.com/SnowBall-Bqiu/music-tag/releases/latest";
+const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+const LATEST: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 const BUDGET: Duration = Duration::from_secs(12);
-const ENDPOINT: &str = "https://api.github.com/repos/SnowBall-Bqiu/music-tag/releases/latest";
+const ENDPOINT: &str = "https://api.github.com/repos/SnowBall-Bqiu/riffden/releases/latest";
 
 /// The caller passes its running application version. Only stable, three-part
 /// version tags are compared. A missing or unparseable release is a distinct
@@ -173,7 +173,8 @@ async fn web_release(client: &Client, web: &str) -> Result<Value, Failure> {
 fn tag_from_location(raw: &str) -> Option<&str> {
     // Compare the raw value before any URL parser can normalize slashes or "..".
     let path = raw.strip_prefix("https://github.com").unwrap_or(raw);
-    let tag = path.strip_prefix("/SnowBall-Bqiu/music-tag/releases/tag/")?;
+    let releases_path = RELEASES.strip_prefix("https://github.com")?;
+    let tag = path.strip_prefix(releases_path)?.strip_prefix("/tag/")?;
     if tag.trim() != tag {
         return None;
     }
@@ -255,10 +256,23 @@ mod tests {
     }
 
     #[test]
+    fn update_urls_match_the_application_repository() {
+        let repository = "SnowBall-Bqiu/riffden";
+        let page = format!("https://github.com/{repository}");
+        assert_eq!(env!("CARGO_PKG_REPOSITORY"), page);
+        assert_eq!(LATEST, format!("{page}/releases/latest"));
+        assert_eq!(
+            ENDPOINT,
+            format!("https://api.github.com/repos/{repository}/releases/latest")
+        );
+        assert!(crate::USER_AGENT.contains(page.as_str()));
+    }
+
+    #[test]
     fn web_release_accepts_only_an_exact_stable_tag_in_this_repository() {
-        let root = "/SnowBall-Bqiu/music-tag/releases/tag/";
+        let root = "/SnowBall-Bqiu/riffden/releases/tag/";
         for prefix in [root.to_owned(), format!("https://github.com{root}")] {
-            for tag in ["v2.0.0", "1.20.3"] {
+            for tag in ["v2.0.1", "v2.0.0", "1.20.3"] {
                 assert_eq!(tag_from_location(&format!("{prefix}{tag}")), Some(tag));
             }
             for tag in [
@@ -291,7 +305,8 @@ mod tests {
         ] {
             assert!(tag_from_location(&format!("{wrong}{root}v2.0.0")).is_none());
         }
-        assert!(tag_from_location("/another/music-tag/releases/tag/v2.0.0").is_none());
+        assert!(tag_from_location("/another/riffden/releases/tag/v2.0.0").is_none());
+        assert!(tag_from_location("/SnowBall-Bqiu/other/releases/tag/v2.0.1").is_none());
     }
 
     #[test]

@@ -329,7 +329,8 @@ def main():
         else:
             parser.error("expected the directory containing the extracted CLI")
     else:
-        docs = (*READMES, *SHARED, LINUX, "TESTING.md", "docs/releases/v2.0.0.md", "docs/releases/next.md",
+        notes = sorted(p.relative_to(root).as_posix() for p in (root / "docs/releases").glob("*.md"))
+        docs = (*READMES, *SHARED, LINUX, "TESTING.md", *notes,
                 "docs/riffden-audit-2026-12-26.md", "docs/riffden-fixes-2026-12-27.md",
                 "docs/riffden-release-recheck-2026-12-27.md")
     for name in docs:
