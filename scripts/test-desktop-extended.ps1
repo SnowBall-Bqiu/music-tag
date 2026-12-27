@@ -203,16 +203,27 @@ function Test-RiffdenDesktopDrafts {
     $review=Invoke-RiffdenCheck ($active+@('review','open','--path',$track,'--input',$fixturePath))
     $null=Invoke-RiffdenCheck ($active+@('playback','volume','--volume','0'))
     $null=Invoke-RiffdenCheck ($active+@('playback','follow','--enabled'))
-    $p=Invoke-RiffdenCheck ($active+@('playback','play'))
-    Start-Sleep -Milliseconds 280
-    $s=Invoke-RiffdenCheck ($active+@('playback','status'))
-    $null=Invoke-RiffdenCheck ($active+@('playback','seek','--position-ms','1000'))
-    $paused=Invoke-RiffdenCheck ($active+@('playback','pause'))
-    Write-Host "Player initial $($p.state) state $($s.state) position $($s.position_ms) then $($paused.state) at $($paused.position_ms) follow $($paused.follow)"
-
-    if ($s.position_ms -le 0 -or $paused.position_ms -lt 800 -or !$paused.follow -or $paused.state -ne 'paused') { throw 'Player seek or follow failed' }
+    if ($Hosted) {
+        $s=Invoke-RiffdenCheck ($active+@('playback','status'))
+        if ($s.volume -ne 0 -or !$s.follow) { throw 'Review player controls did not update.' }
+        Write-Host "PASS review volume and follow controls, player status=$($s.state). No audio output requested."
+    } else {
+        $p=Invoke-RiffdenCheck ($active+@('playback','play'))
+        Start-Sleep -Milliseconds 280
+        $s=Invoke-RiffdenCheck ($active+@('playback','status'))
+        $null=Invoke-RiffdenCheck ($active+@('playback','seek','--position-ms','1000'))
+        $paused=Invoke-RiffdenCheck ($active+@('playback','pause'))
+        Write-Host "Player initial $($p.state) state $($s.state) position $($s.position_ms) then $($paused.state) at $($paused.position_ms) follow $($paused.follow)"
+        if ($s.position_ms -le 0 -or $paused.position_ms -lt 800 -or !$paused.follow -or $paused.state -ne 'paused') { throw 'Player seek or follow failed' }
+    }
     # Opening can return before the XAML Loaded event creates the first rows.
-    $reviewReady = Invoke-RiffdenCheck ($active + @('review','status'))
+    $readyTimer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $reviewReady = Invoke-RiffdenCheck ($active + @('review','status'))
+        if ($reviewReady.comparison_rows_created -ge 8) { break }
+        Start-Sleep -Milliseconds 80
+    } while ($readyTimer.Elapsed.TotalSeconds -lt 5)
+    if ($reviewReady.comparison_rows_created -lt 8) { throw 'Review comparison rows did not load.' }
     $text = (1..1024 | ForEach-Object { '[{0:00}:{1:00}.00]line{2}' -f [math]::Floor($_ / 60),($_ % 60),$_ }) -join [Environment]::NewLine
     $long = Join-Path $run 'long.json'
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -401,10 +412,13 @@ function Test-RiffdenDesktopMidWrite {
         # The desktop refuses concurrent commands instead of queueing them for later execution.
         do {
             $running = Invoke-RiffdenCheck @('task','status',$next)
-            if ($running.request_id) { break }
+            # The status process can win the launch race on a busy runner. An idle
+            # task omits request_id; still require observing this exact active batch.
+            $inFlight = $null -ne $running.PSObject.Properties['request_id'] -and $running.request_id
+            if ($inFlight) { break }
             Start-Sleep -Milliseconds 3
         } until ($client.HasExited -or $clock.Elapsed.TotalSeconds -gt 5)
-        if (!$running.request_id -or $running.command -ne 'batch_apply') { throw 'Missed running batch' }
+        if (!$inFlight -or $running.command -ne 'batch_apply') { throw 'Missed running batch' }
         $conflict = Invoke-RiffdenCheck ($active+@('organize','apply','--input',$lateFile)) -ExpectedExit 4
         if ($conflict.code -ne 'busy' -or (Test-Path -LiteralPath $destination)) { throw 'Concurrent move entered the running batch' }
         Write-Host 'PASS concurrent archive rejected as busy while match apply holds the desktop'
@@ -460,15 +474,18 @@ function Test-RiffdenDesktopLargeLibrary {
     }
     $id = (Invoke-RiffdenCheck @('task','begin')).task_id
     $active = @('--task',$id)
-    $hidden = Invoke-RiffdenCheck ($active + @('window','hide'))
-    if ($hidden.visible -or !$hidden.tray) { throw 'Tray icon was not available while hidden' }
-    if (!(Invoke-RiffdenCheck ($active + @('window','show'))).visible) { throw 'Main window did not return from tray' }
+    if (!$Hosted) {
+        $hidden = Invoke-RiffdenCheck ($active + @('window','hide'))
+        if ($hidden.visible -or !$hidden.tray) { throw 'Tray icon was not available while hidden' }
+        if (!(Invoke-RiffdenCheck ($active + @('window','show'))).visible) { throw 'Main window did not return from tray' }
+        Write-Host 'PASS tray hide/show'
+    }
     $null = Invoke-RiffdenCheck ($active + @('list','clear'))
     $null = Invoke-RiffdenCheck ($active + @('list','filter','--file-field','name','--query','rdperf00000'))
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $null = Invoke-RiffdenCheck ($active + @('list','import',$many)) -TimeoutSeconds 240
     $desktop.Refresh()
-    Write-Host "PASS tray hide/show, 10000-file import through live CLI ms=$($clock.ElapsedMilliseconds) working_set=$($desktop.WorkingSet64)"
+    Write-Host "10000-file import through live CLI ms=$($clock.ElapsedMilliseconds) working_set=$($desktop.WorkingSet64)"
     $null = Invoke-RiffdenCheck ($active + @('task','end',$id))
     $desktop.Refresh()
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
@@ -500,6 +517,7 @@ function Test-RiffdenDesktopLargeLibrary {
         $desktop.Refresh()
         Write-Host "PASS D09 rows=$expected filter_to_visible_summary_ms=$ms peak_working_set_bytes=$($desktop.PeakWorkingSet64)"
     }
+    Write-Host 'PASS 10000-file import through live CLI and five UI filters'
 }
 
 Test-RiffdenDesktopSources

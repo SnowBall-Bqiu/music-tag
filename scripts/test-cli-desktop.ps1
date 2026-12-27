@@ -1,11 +1,44 @@
 # Optional Windows desktop test. Run after publishing the Windows x64 portable build.
+# For windows-2025 use -Hosted -NoticeOnly and -Hosted -Extended in separate steps.
+# The latter can be split into -HostedGroup Batch, Input and Layout. Each group
+# starts its own packaged WinUI process and exercises the real first-run dialog.
 [CmdletBinding()]
-param([string]$PackageDirectory, [switch]$Explorer, [switch]$Extended, [switch]$Recycle, [switch]$Platform, [switch]$NoticeOnly)
+param(
+    [string]$PackageDirectory, [switch]$Explorer, [switch]$Extended, [switch]$Recycle,
+    [switch]$Platform, [switch]$NoticeOnly, [switch]$Hosted,
+    [ValidateSet('All','Batch','Input','Layout')][string]$HostedGroup = 'All'
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'This check requires a Windows desktop session.' }
 if (($Recycle -or $Platform) -and !$Extended) { throw '-Recycle and -Platform require -Extended.' }
+if ($PSBoundParameters.ContainsKey('HostedGroup') -and (!$Hosted -or !$Extended -or $NoticeOnly)) {
+    throw '-HostedGroup requires -Hosted -Extended without -NoticeOnly.'
+}
+if ($Hosted) {
+    if (!$PackageDirectory) { throw '-Hosted requires -PackageDirectory pointing to the extracted ZIP.' }
+    if ($Explorer -or $Recycle -or $Platform) { throw 'Run -Explorer, -Recycle and -Platform in a separate full desktop session.' }
+    if ($Extended -and $NoticeOnly) { throw 'Use separate hosted steps for -NoticeOnly and -Extended.' }
+}
+
+function Write-RiffdenHostedReport([string]$Message) {
+    Write-Host $Message
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_STEP_SUMMARY) {
+        Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Message -Encoding utf8
+    }
+}
+
+if ($Hosted) {
+    $suite = if ($NoticeOnly) { 'English notice' } elseif ($Extended) { $HostedGroup } else { 'Core' }
+    Write-RiffdenHostedReport "### Riffden hosted WinUI - $suite"
+    Write-Host "Windows session=$([Diagnostics.Process]::GetCurrentProcess().SessionId) interactive=$([Environment]::UserInteractive)"
+    if (!$NoticeOnly) {
+        Write-RiffdenHostedReport '- NOT RUN on hosted Windows (physical displays): dual-monitor hardware and mixed physical DPI transitions.'
+        Write-RiffdenHostedReport '- NOT RUN on hosted Windows (desktop shell): tray hide, restore and context menu, Explorer selection, actual Recycle Bin deletion and recovery.'
+        Write-RiffdenHostedReport '- NOT RUN on hosted Windows (external applications and devices): associated image viewer, audio playback, seek, pause and codec timing.'
+    }
+}
 if (!$PackageDirectory) {
     $last = Get-ChildItem -Directory -LiteralPath (Join-Path $PSScriptRoot '..\dist\releases') |
         Where-Object { (Test-Path -LiteralPath "$($_.FullName).zip.sha256") -and (Test-Path -LiteralPath (Join-Path $_.FullName 'MusicTag.WinUI.exe')) } |
@@ -261,6 +294,10 @@ function Invoke-RiffdenTestNotice {
     }
     if ($Choice -eq 'Confirm' -and $NoticeOnly -and $first.Current.Name -notlike '*third-party content notice*') {
         throw 'Expected English copyright notice'
+    }
+    if ($Hosted -and $Choice -eq 'Confirm' -and !$NoticeOnly) {
+        $heading = (Get-Content -LiteralPath (Join-Path $run 'COPYRIGHT.md') -Encoding utf8 -TotalCount 1) -replace '^#\s+', ''
+        if (!$heading -or !$first.Current.Name.Contains($heading)) { throw 'Expected Chinese copyright notice' }
     }
     if (!$localButton -or $localButton.Current.IsOffscreen -or $localButton.Current.IsEnabled -or
         $confirm.Current.IsEnabled -or !$exitButton.Current.IsEnabled) {
@@ -552,7 +589,7 @@ $priorCredentialDir = $env:RIFFDEN_CREDENTIAL_DIR
 $env:RIFFDEN_CREDENTIAL_DIR = Join-Path $run 'credentials'
 $completed = $false
 try {
-    if ($Platform) { $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path (Join-Path $run 'temp')).FullName }
+    if ($Platform -or $Hosted) { $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path (Join-Path $run 'temp')).FullName }
     Copy-RiffdenRuntime
     $catalog = @{}
     $checkedOperations = [Collections.Generic.HashSet[string]]::new()
@@ -596,12 +633,16 @@ try {
     $reset = Join-Path $run 'reset-notice.json'
     $settingsToReset = @{network_choice='ask'}
     if ($NoticeOnly) { $settingsToReset.language = 'en-US' }
+    elseif ($Hosted) { $settingsToReset.language = 'zh-CN' }
     [IO.File]::WriteAllText($reset,(@{settings=$settingsToReset} | ConvertTo-Json -Compress))
     $null = Invoke-RiffdenCheck @('--mode','headless','settings','set','--input',$reset) -ExpectedMode headless
     $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
     Invoke-RiffdenTestNotice Confirm
     Wait-RiffdenConfirmedDesktop
     if ((Invoke-RiffdenCheck @('settings','get')).network_choice -ne 'online') { throw 'Online choice not stored' }
+    if ($Hosted) {
+        Write-RiffdenHostedReport "- PASS - exit, close, local mode, update blocking, About preference, restart, scroll gating and $($settingsToReset.language) confirmation"
+    }
     if ($NoticeOnly) {
         $desktop.Refresh()
         if (!$desktop.CloseMainWindow() -or !$desktop.WaitForExit(12000) -or $desktop.ExitCode) { throw 'Cannot close confirmed session' }
@@ -613,14 +654,29 @@ try {
         Write-Host 'PASS usage notice confirmed, desktop discovered and launch file loaded'
         return
     }
-    if ($Extended) { . (Join-Path $PSScriptRoot 'test-desktop-restart.ps1')
-        if ($Platform) { . (Join-Path $PSScriptRoot 'test-desktop-screens.ps1') }
+    if ($Extended -and $HostedGroup -ne 'Batch') {
+        . (Join-Path $PSScriptRoot 'test-desktop-restart.ps1')
+        if ($HostedGroup -ne 'Layout') {
+            Test-RiffdenDesktopRestart
+            if ($Platform -or $Hosted) { . (Join-Path $PSScriptRoot 'test-desktop-screens.ps1') }
+        }
         . (Join-Path $PSScriptRoot 'test-desktop-input.ps1')
-        if ($Platform) {
-            . (Join-Path $PSScriptRoot 'test-desktop-tray.ps1')
+        if ($HostedGroup -ne 'Layout') {
+            Test-RiffdenDesktopInput
+            if ($Hosted) { Write-RiffdenHostedReport '- PASS - restart, window placement, F2, multi-file edit, history, prompts and stale recycle rejection' }
+        }
+        if ($Platform) { . (Join-Path $PSScriptRoot 'test-desktop-tray.ps1') }
+        if ($Platform -or ($Hosted -and $HostedGroup -ne 'Input')) {
             . (Join-Path $PSScriptRoot 'test-desktop-layout.ps1')
+            if ($Hosted) { Write-RiffdenHostedReport '- PASS - four dialogs at 820x580, 680x480 and 480x440, field selection and persistence' }
+        }
+        if ($Platform) {
             & (Join-Path $PSScriptRoot 'test-desktop-viewer.ps1')
             & (Join-Path $PSScriptRoot 'test-desktop-player.ps1')
+        }
+        if ($HostedGroup -in 'Input','Layout') {
+            $completed = $true
+            return
         }
     }
     $forwardName = '"' + $forwardedName + '"'
@@ -713,7 +769,11 @@ try {
     Write-Host 'PASS desktop discovery, file launch and forwarding, TAK, draft isolation, readback, undo, task stop, control recovery and lyric review'
     Test-RiffdenListAndHistory
     Test-RiffdenRename
-    if ($Extended) { & (Join-Path $PSScriptRoot 'test-desktop-extended.ps1') }
+    if ($Hosted) { Write-RiffdenHostedReport '- PASS - launch and forwarding, TAK, edits, undo, stop button, review, history, rename and sidecars' }
+    if ($Extended) {
+        & (Join-Path $PSScriptRoot 'test-desktop-extended.ps1')
+        if ($Hosted) { Write-RiffdenHostedReport '- PASS - source composition, artwork, drafts, 1024-line review, disconnect, batch cancellation, 10000 files and five live filters' }
+    }
     Write-Host "PASS verified $($checkedOperations.Count) command result contracts. $(($checkedOperations | Sort-Object) -join ' ')"
     $completed = $true
 } finally {
@@ -746,5 +806,9 @@ try {
             # Report the original test failure even if cleanup failed too.
             Write-Warning "Desktop test cleanup also failed. $($_.Exception.Message)"
         }
+    }
+    if ($Hosted) {
+        if ($completed) { Write-RiffdenHostedReport "- PASS - $suite (selected hosted cases)" }
+        else { Write-RiffdenHostedReport "- FAILED - $suite (see the step log for the failing assertion)" }
     }
 }

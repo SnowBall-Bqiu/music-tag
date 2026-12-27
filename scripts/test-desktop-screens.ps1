@@ -118,10 +118,12 @@ function Test-RiffdenScreenRestore {
         if ([string]$restored -ne "$x,$y,$w,$h" -or $dpi -ne $restoredDpi) {
             throw "Cross-monitor restore mismatch. Expected $x,$y,$w,$h on screen $index."
         }
-        $null = Invoke-RiffdenCheck @('window','hide')
-        $null = Invoke-RiffdenCheck @('window','show')
-        $afterTray = [RiffdenTestWindow]::Bounds($desktop.MainWindowHandle, $desktop.Id, 'read')
-        if ([string]$afterTray -ne [string]$restored) { throw 'Tray activation moved the restored window.' }
+        if (!$Hosted) {
+            $null = Invoke-RiffdenCheck @('window','hide')
+            $null = Invoke-RiffdenCheck @('window','show')
+            $afterTray = [RiffdenTestWindow]::Bounds($desktop.MainWindowHandle, $desktop.Id, 'read')
+            if ([string]$afterTray -ne [string]$restored) { throw 'Tray activation moved the restored window.' }
+        }
     }
     # Only notify this test window. Do not change any physical display settings.
     foreach ($workArea in $false,$true) {
@@ -135,7 +137,8 @@ function Test-RiffdenScreenRestore {
     }
     Write-Host 'PASS simulated display and work-area change notifications'
     [RiffdenScreens]::Move($desktop.MainWindowHandle,$desktop.Id,$screens[0])
-    Write-Host "PASS installed screens=$($screens.Count) distinct_DPI=$($dpis.Count) relaunches=$($sequence.Count)"
+    $result = "PASS screen restore on available displays, screens=$($screens.Count) distinct_DPI=$($dpis.Count) relaunches=$($sequence.Count)"
+    if ($Hosted) { Write-RiffdenHostedReport "- $result" } else { Write-Host $result }
     if ($screens.Count -lt 2) { Write-Warning 'No second screen. Cross-screen checks not run.' }
     if ($dpis.Count -lt 2) { Write-Warning 'Only one DPI. Mixed scaling not tested.' }
 }

@@ -153,9 +153,12 @@ function Test-RiffdenDesktopRestart {
     $window = Get-RiffdenTestWindow
     $pattern = $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     if ($pattern.Current.WindowVisualState -ne 'Maximized') { throw 'Desktop did not resume maximized.' }
-    $null = Invoke-RiffdenCheck @('window','hide')
-    $null = Invoke-RiffdenCheck @('window','show')
-    if ($pattern.Current.WindowVisualState -ne 'Maximized') { throw 'Tray activation lost the maximized state.' }
+    if (!$Hosted) {
+        $null = Invoke-RiffdenCheck @('window','hide')
+        $null = Invoke-RiffdenCheck @('window','show')
+        if ($pattern.Current.WindowVisualState -ne 'Maximized') { throw 'Tray activation lost the maximized state.' }
+        Write-Host 'PASS A07 tray activation restored a maximized window'
+    }
     $pattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
     $null = Invoke-RiffdenCheck @('window','status')
     Stop-RiffdenTestWindow
@@ -171,7 +174,5 @@ function Test-RiffdenDesktopRestart {
     $visible = [RiffdenTestWindow]::Bounds($desktop.MainWindowHandle,$desktop.Id,'read')
     if ($visible.Left -lt $area.Left -or $visible.Top -lt $area.Top -or $visible.Right -gt $area.Right -or
         $visible.Bottom -gt $area.Bottom) { throw "Offscreen after monitor change. Visible $visible, work area $area" }
-    Write-Host "PASS C02 C14 A07 B07 restart, filters, sort, template, regex, multi-file launch, bounds $bounds, maximized and missing monitor $visible"
+    Write-Host "PASS C02 C14 B07 restart, filters, sort, template, regex, multi-file launch, bounds $bounds, maximized and missing monitor $visible"
 }
-
-Test-RiffdenDesktopRestart

@@ -64,7 +64,7 @@ function Invoke-RiffdenButton {
 }
 
 function Invoke-RiffdenOverflow {
-    param([string]$Name)
+    param([string]$Name,[switch]$Exact)
     $menu = Find-RiffdenElement 'MoreButton' -ById
     $toggle = $null
     if ($menu.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) {
@@ -72,7 +72,8 @@ function Invoke-RiffdenOverflow {
     } else {
         $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
-    Invoke-RiffdenButton ($Name + [char]0x2026)
+    if ($Exact) { Invoke-RiffdenButton $Name }
+    else { Invoke-RiffdenButton ($Name + [char]0x2026) }
 }
 
 function Test-RiffdenHistoryDialog {
@@ -175,6 +176,14 @@ function Test-RiffdenRecycle {
     if ($selected.files.Count -ne 1 -or $selected.files[0].path -ne $probe -or (Get-FileHash -LiteralPath $probe).Hash -ne $digest) {
         throw 'Only the new, verified synthetic file may be recycled.'
     }
+    if ($Hosted) {
+        $null = Invoke-RiffdenCheck @('list','remove',$probe)
+        if ((Get-FileHash -LiteralPath $probe).Hash -ne $digest -or [IO.File]::ReadAllText($side) -ne 'unchanged') {
+            throw 'A rejected recycle or list removal changed the audio or its sidecar.'
+        }
+        Write-Host 'PASS stale desktop and headless recycle requests rejected, refreshed selection verified, audio and lyrics retained'
+        return
+    }
     Invoke-RiffdenOverflow 'Move to Recycle Bin'
     Invoke-RiffdenButton 'Move to Recycle Bin'
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -263,8 +272,6 @@ function Test-RiffdenDesktopInput {
     $null = Invoke-RiffdenCheck @('list','remove',$renamed,$two)
     Test-RiffdenHistoryDialog
     Test-RiffdenDesktopPrompts
-    if ($Recycle) { Test-RiffdenRecycle }
+    if ($Recycle -or $Hosted) { Test-RiffdenRecycle }
     $null = Set-RiffdenTestSettings @{language='zh-CN'}
 }
-
-Test-RiffdenDesktopInput

@@ -68,6 +68,25 @@ function Test-RiffdenFieldSelection([string]$Caption, [switch]$Reopened) {
     Write-Host "PASS field selection '$Caption' mixed headers and disabled row reopened=$Reopened"
 }
 
+function Invoke-RiffdenLayoutCommand([string]$Caption) {
+    if ($Caption -eq 'Settings') {
+        Invoke-RiffdenButton 'SettingsButton' -ById
+        return
+    }
+    if ($Hosted) {
+        # The command bar moves its trailing commands into More on narrow displays.
+        $condition = [System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$Caption),
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty,$true))
+        $button = (Get-RiffdenTestWindow).FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+        if (!$button -or $button.Current.IsOffscreen) {
+            Invoke-RiffdenOverflow $Caption -Exact
+            return
+        }
+    }
+    Invoke-RiffdenButton $Caption
+}
+
 function Test-RiffdenDialogLayout {
     $previous = Invoke-RiffdenCheck @('settings','get')
     $null = Set-RiffdenTestSettings @{language='en-US'}
@@ -76,12 +95,20 @@ function Test-RiffdenDialogLayout {
     $window = Get-RiffdenTestWindow
     $size = [RiffdenTestWindow]::Bounds($desktop.MainWindowHandle,$desktop.Id,'read')
     $transform = $window.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
+    $openWidth = 1280
+    $openHeight = 830
+    if ($Hosted) {
+        $area = [RiffdenTestWindow]::Bounds($desktop.MainWindowHandle,$desktop.Id,'area')
+        $null = [RiffdenTestWindow]::Bounds($desktop.MainWindowHandle,$desktop.Id,'move')
+        $openWidth = [Math]::Min($openWidth,$area.Width - 24)
+        $openHeight = [Math]::Min($openHeight,$area.Height - 40)
+        Write-Host "Hosted work area=$area, opening dialogs at ${openWidth}x${openHeight}"
+    }
     try {
         foreach($caption in 'Online metadata','Auto match','Settings','Rename files') {
-            $transform.Resize(1280,830)
+            $transform.Resize($openWidth,$openHeight)
             Start-Sleep -Milliseconds 400
-            if ($caption -eq 'Settings') { Invoke-RiffdenButton 'SettingsButton' -ById }
-            else { Invoke-RiffdenButton $caption }
+            Invoke-RiffdenLayoutCommand $caption
             $fieldPage = $caption -in 'Online metadata','Auto match'
             if ($fieldPage) {
                 $credit = Find-RiffdenElement 'OnlineContentCredit' -ById
@@ -93,7 +120,7 @@ function Test-RiffdenDialogLayout {
                 Test-RiffdenFieldSelection $caption
                 Invoke-RiffdenButton 'CloseButton' -ById
                 Start-Sleep -Milliseconds 450
-                Invoke-RiffdenButton $caption
+                Invoke-RiffdenLayoutCommand $caption
                 Test-RiffdenFieldSelection $caption -Reopened
             }
             $close = Find-RiffdenElement 'CloseButton' -Invokable -ById
@@ -103,6 +130,12 @@ function Test-RiffdenDialogLayout {
                 $transform.Resize($dims[0],$dims[1])
                 Start-Sleep -Milliseconds 350
                 $box = $window.Current.BoundingRectangle
+                if ($Hosted) {
+                    $actual = [RiffdenTestWindow]::Bounds($desktop.MainWindowHandle,$desktop.Id,'read')
+                    if ($actual.Width -ne $dims[0] -or $actual.Height -ne $dims[1]) {
+                        throw "$caption requested $($dims[0])x$($dims[1]) but got $actual"
+                    }
+                }
                 foreach ($button in $buttons) {
                     $b = $button.Current.BoundingRectangle
                     if ($b.Width -le 0 -or $b.Height -le 0 -or $button.Current.IsOffscreen -or

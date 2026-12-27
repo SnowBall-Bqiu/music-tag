@@ -2,9 +2,19 @@
 
 ## 2026-12-27 当前验收入口
 
-[发布验收](docs/riffden-release-recheck-2026-12-27.md)记录最新发行归档、实网结果和仍受环境限制的部分。[逐项修复表](docs/riffden-fixes-2026-12-27.md)覆盖 95 条问题和 31 项原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。下方 11 月及更早记录保留当时的版本和测试结果。
+本轮重发 `v2.0.0` 的编译、测试、打包和公开下载复核都在 [GitHub Actions](https://github.com/SnowBall-Bqiu/music-tag/actions/workflows/verification.yml) 执行。对应提交和验收任务链接见[发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0)。[逐项修复表](docs/riffden-fixes-2026-12-27.md)覆盖 95 条问题和 31 项原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。[初版验收记录](docs/riffden-release-recheck-2026-12-27.md)保留了旧构建 `d78dfb6` 的结果和校验值。
 
-请在干净检出目录运行下列 PowerShell 命令。Windows x64 需要项目所用的 Rust、.NET 10、VS C++ 工具链及 Python 3.10 以上版本。用仓库工作目录以外的 Python 环境安装独立解析器，避免改动已有环境。TagLib 测试素材解压到 `.build/deps`，所有写入都使用临时副本。
+### 线上验收流程
+
+- `documents` 核对问题编号、计划条目、发布附件链接、两份 README 的文件索引、图片及章节锚点。编号对照仅验证覆盖范围，不能代替行为测试。
+- `windows` 和 `linux` 使用锁定依赖构建发行包，在解包后验证命令、设置迁移、终端声明、文件保护、19 种格式、独立读取和原始复现用例。四份 FLAC 副本由 TagLib 测试样本与合成数据构成。Linux 另在无网络的 Debian 12、13 精简容器内使用普通用户执行写入、读回和撤销。
+- 独立验收分支 `riffden-acceptance-*` 的 `desktop` 从 Windows 构建产物启动四个隔离测试组，覆盖声明、批量、键盘和布局。实际双显示器、混合物理 DPI、系统托盘、资源管理器、回收站、默认看图程序、音频输出和听感不计为托管通过项。
+- `sources` 在两个平台用同一次构建的 CLI 核实 GitHub 版本和真实专辑图片回读。`scripts/test-release-sources.py` 用公开关键词逐源记录元数据、详情、歌曲图、专辑图和艺人图。来源限制、缺少密钥、歌曲筛选回退和固定档案图的可达性单列。实网步骤不请求歌曲音频、歌词或译文，不使用个人曲库、密钥和本机代理。
+- `delivery` 在前面各组通过后重新下载两份 CI 产物，按校验文件和源码复核全部随包声明，生成 `verified-downloads`。工作流对仓库仅有读取权限，发布动作另行执行。更新正式标签后，`published` 核对当前发行版、对应提交、公开下载、校验值和声明，并在隔离容器内再次启动公开的 Linux 包。
+
+### 开发者复现说明
+
+以下命令供开发者了解各流程和复现特定历史环境。重发使用线上产物。Windows x64 需要项目所用的 Rust、.NET 10、VS C++ 工具链及 Python 3.11 以上版本。TagLib 测试素材解压到 `.build/deps`，所有写入都使用临时副本。
 
 ```powershell
 cargo fetch --locked
