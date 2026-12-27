@@ -41,7 +41,17 @@ state="$HOME/.local/share/riffden"
 - `files pending` 用于核对未决写入、撤销或移动。退出码 5 时先保留所有副本。退出码 3 时检查每项的 `tag_saved` 和 `exports`。仅将回执提供的 `retry` 对象放入 `{"items":[...]}` 后传给 `batch retry --input -`。
 - Last.fm 密钥保存于用户配置目录下的 `Riffden/credentials`。目录权限为 0700，凭据权限为 0600。复制程序数据不会迁移密钥。
 
+## 更新检查与在线封面
+
+运行 `./music-tag-cli update check` 可以查询 GitHub 正式版。`source` 为 `github_api` 时使用了发行接口，为 `github_releases_latest` 时使用了同一仓库的正式版页面。命令只返回版本信息，不下载更新。
+
+如果本机能访问 GitHub 而容器或 WSL 失败，可在运行 CLI 的 Linux 环境用 `getent ahosts api.github.com github.com` 查看解析结果。回环地址只指向当前网络环境。宿主机上的本地服务不一定能从容器访问。封面档案库的图片还可能从 `coverartarchive.org` 跳转至 `archive.org`，只连通前者不足以下载图片。
+
+需要指定网络出口时，可以仅为启动程序的进程设置 `RIFFDEN_UPDATE_PROXY`（GitHub 更新）或 `RIFFDEN_CAA_PROXY`（封面档案库）。只接受可信且可从当前环境访问的 HTTP 或 HTTPS 代理地址，省略账号、密码、路径、查询串和片段。`NO_PROXY` 仍然有效。未设置时沿用默认网络设置。其他音乐源不使用这两项专用设置。
+
 ## 随包组件
+
+Riffden 采用 [AGPL-3.0-only](LICENSE)。music-tag-taglib 保留 MIT 许可。[随包声明](THIRD-PARTY-NOTICES.txt)列出源码位置和第三方组件。
 
 原生桥静态链接 TagLib 2.3.2 和 zlib 1.3.2。对应源码见 [TagLib](https://taglib.org/releases/taglib-2.3.2.tar.gz) 和 [zlib](https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz)，授权文件见 `licenses/`。
 简繁转换使用 opencc-fmmseg，相关词典与授权声明见 `licenses/OpenCC/`。

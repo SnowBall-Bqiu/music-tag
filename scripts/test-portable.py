@@ -1,4 +1,5 @@
 """Offline end-to-end checks shared by the Windows and Linux x64 releases."""
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -21,6 +22,12 @@ def png(color):
 
 
 def test_release(work, exe, tak_fixture, mp3_fixture):
+    # Canonical text from https://www.gnu.org/licenses/agpl-3.0.txt
+    license_text = (exe.parent / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(license_text).hexdigest() == "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    notices = (exe.parent / "THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
+    assert "AGPL-3.0-only" in notices and "music-tag-taglib" in notices
+    print("PASS AGPL-3.0-only license and component notices", flush=True)
     specs = {}
     checked = set()
 

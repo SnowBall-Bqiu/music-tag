@@ -119,6 +119,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot '.build/deps/zlib-1.3.2/LICENSE') -Destination $zlibLicenses -Force
     Get-ChildItem -LiteralPath (Join-Path $repoRoot 'crates/music-tag-core/licenses/opencc-fmmseg') -File |
         Copy-Item -Destination $openccLicenses -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $destination
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $destination
     if (-not $SkipUI) {
         $info = (Get-Item -LiteralPath (Join-Path $destination 'MusicTag.WinUI.exe')).VersionInfo

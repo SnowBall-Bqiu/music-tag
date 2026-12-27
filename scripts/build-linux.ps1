@@ -33,11 +33,14 @@ try {
     if ((Get-FileHash -LiteralPath "$stage/$name.tar.gz" -Algorithm SHA256).Hash -ne $expected) {
         throw 'Linux package checksum mismatch'
     }
+    if ((Get-FileHash -LiteralPath "$stage/$name/LICENSE").Hash -ne (Get-FileHash -LiteralPath "$root/LICENSE").Hash) {
+        throw 'Release LICENSE differs from the project license'
+    }
     $package = Join-Path $output $name
     $null = New-Item -ItemType Directory -Force -Path $output
     $null = New-Item -ItemType Directory -Path $package
     # Publish only the files produced by this build. Never package an existing data directory.
-    foreach ($item in @('music-tag-cli','libmusic_tag_native.so','README.md','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.txt','licenses','skills')) {
+    foreach ($item in @('music-tag-cli','libmusic_tag_native.so','README.md','LICENSE','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.txt','licenses','skills')) {
         Copy-Item -LiteralPath "$stage/$name/$item" -Destination $package -Recurse
     }
     Copy-Item -LiteralPath "$stage/$name.tar.gz","$stage/$name.tar.gz.sha256" -Destination $output

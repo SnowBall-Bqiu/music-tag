@@ -79,6 +79,18 @@ try {
         $env:CARGO_ENCODED_RUSTFLAGS = $priorFlags
         $env:RUSTFLAGS = $priorPlain
     }
+    $target = [IO.Directory]::CreateDirectory((Join-Path $work 'license-check')).FullName
+    foreach ($expected in 'Missing release file LICENSE','Release LICENSE differs from the project license') {
+        $refused = $false
+        try { & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $target }
+        catch {
+            if ($_.Exception.Message -ne $expected) { throw }
+            $refused = $true
+        }
+        if (!$refused -or (Test-Path -LiteralPath "$target.zip")) { throw 'Invalid license was packaged' }
+        [IO.File]::WriteAllText((Join-Path $target 'LICENSE'), 'Incomplete license fixture')
+    }
+    Write-Host 'PASS missing and modified LICENSE are rejected'
     $old = Join-Path $work 'published.zip'
     [IO.File]::WriteAllText($old,'Simulated previous archive')
     $hash = (Get-FileHash -LiteralPath $old).Hash
