@@ -1,6 +1,6 @@
 # Riffden 95 条修复与统一验收
 
-> 本页保留 `12f8921` 首轮验收证据。当前下载、后续修复、Linux 网络诊断和 GitHub Actions 结果见[发布验收](riffden-release-recheck-2026-12-27.md)。请优先使用复验页的归档。
+> 本页保留 `12f8921` 首轮验收证据。初次公开发布的记录见[初版验收](riffden-release-recheck-2026-12-27.md)。请从 [v2.0.0 发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 获取重发程序包、校验文件和对应的线上验收结果。
 
 本记录沿用原调查编号，覆盖文件保护、预览与提交、桌面草稿、媒体处理、设置和发行。原调查记录修复前的行为，以下记录修复结果及复验依据。 [原调查报告](riffden-audit-2026-12-26.md)
 
@@ -10,7 +10,7 @@
 
 本次补齐了原来不完整的历史前后值与备份显示、重启后命名工作区、编码歧义提示、专辑／艺术家查图、TAK 边界及旧设置迁移。52 个旧设置键在首轮样本迁移中有 **47 个采用、2 个保留新版、2 个存档、1 个按已确认的公开 ID 方案保留来源记录**。统一验收的实网限制见文末。
 
-受测源码提交为 `12f8921c2b0a35dec8769aae5258e9cb3058da31`。Windows 新目录中的程序与 ZIP 内一致，两份归档均经 SHA-256 校验。源码、验收记录和发行包保存在本地。 [Windows x64 ZIP](../dist/releases/Riffden-2.0.0-win-x64-12f8921.zip) · [Linux x64 TAR.GZ](../dist/releases/Riffden-2.0.0-linux-x64-12f8921/MusicTag-Linux-x64.tar.gz) · [验收数据与逐键迁移结果](riffden-acceptance-2026-12-27.json)
+受测源码提交为 `12f8921c2b0a35dec8769aae5258e9cb3058da31`。Windows 新目录中的程序与 ZIP 内一致，两份归档均经 SHA-256 校验。本轮使用的归档名和散列值记录在文末。[验收数据与逐键迁移结果](riffden-acceptance-2026-12-27.json)
 
 ## 95 条逐项闭环
 
@@ -145,7 +145,7 @@
 
 ## 原定计划 31 项验收
 
-按原方案的五个阶段列出桌面与独立 CLI 的实际验证。表中共享用例在 Windows x64 和 Linux x64 的解包程序上执行。Windows 专属窗口操作使用真实界面，标为「调用层」的行为使用可控响应或注入的外部调用。 [原计划](https://chatgpt.com/space/page_1e01de56394c81918f4fa7c82bb23f81) · [原验收用例](https://chatgpt.com/space/page_a7928d704538819184d5aad9a6cb0588) · [旧版差异基线](music-tag-v1-gap-audit.md)
+按原方案的五个阶段列出桌面与独立 CLI 的实际验证。表中共享用例在 Windows x64 和 Linux x64 的解包程序上执行。Windows 专属窗口操作使用真实界面，标为「调用层」的行为使用可控响应或注入的外部调用。 [旧版差异基线](music-tag-v1-gap-audit.md)
 
 | 编号 | 约定 | Windows 桌面证据 | Windows 和 Linux 独立 CLI 证据 |
 |---|---|---|---|
@@ -183,7 +183,7 @@
 
 ### CLI 原计划
 
-原计划的 39 个业务操作都有发现入口。Windows 目录包含 106 个命令，Linux 目录中 59 个适用。差额来自窗口、播放器、选区和 Windows 专属功能。帮助、参数解析、示例、返回字段与文档使用同一目录，保留旧 stdin JSON、请求文件和 WinUI ABI 1。 [CLI 规划](https://chatgpt.com/space/page_794c12eebec481919fcdca330abf125e) · [命令计划](https://chatgpt.com/space/page_6fd15f1529b48191a53f7900e35a83ce) · [实际能力表](capabilities.md)
+原计划的 39 个业务操作都有发现入口。Windows 目录包含 106 个命令，Linux 目录中 59 个适用。差额来自窗口、播放器、选区和 Windows 专属功能。帮助、参数解析、示例、返回字段与文档使用同一目录，保留旧 stdin JSON、请求文件和 WinUI ABI 1。 [实际能力表](capabilities.md)
 
 - 在带中文和空格的隔离路径运行交付包，核对纯独立模式、默认转发、数据目录、单实例和相对路径。
 - 真实窗口复验 CLI 操作实时显示、草稿保留／合并／先保存／放弃、逐曲复核、候选切换、播放暂停与定位。暂存前后核对文件哈希。
@@ -225,11 +225,11 @@
 - **实网。** Windows 获取 iTunes 详情、按公开 ID 重新关联，三种查图均成功下载图片。Linux 复测成功按 ID 重新关联，歌曲和艺术家图片已下载，专辑查询有候选，当轮图片下载未成功。Windows 的 GitHub 更新检查返回当前版本 2.0.0、无可读正式版本。Linux 容器返回连接失败，固定响应仍覆盖版本比较。QQ、网易云、酷狗、酷我、MusicBrainz、Last.fm 和 VGMdb 的逐源状态随测试记录收录。Last.fm 样本使用空密钥，限流和证书错误均按实报告。 [逐平台实网结果](riffden-acceptance-2026-12-27.json)
 - **验证层级。** 已对真实 Windows 桌面测试 F2、重启、托盘、资源管理器、回收之后还原、关闭前草稿确认，以及缩小的历史窗口。实机多显示器切换、不同 DPI、系统默认图片查看器的最终视觉效果、不同系统解码器的听感和同步，以及 GitHub 托管 CI 的运行记录，留作对应环境的验收。窗口边界、原图交接、静音样本播放状态和 CI 本地可运行步骤已有测试证据。
 
-### 发行文件
+### 首轮验收文件
 
 | 目标 | 版本和目录 | SHA-256 |
 |---|---|---|
-| Windows x64 | 便携 ZIP 与解压目录，运行 `MusicTag.WinUI.exe`。 [ZIP](../dist/releases/Riffden-2.0.0-win-x64-12f8921.zip) · [校验文件](../dist/releases/Riffden-2.0.0-win-x64-12f8921.zip.sha256) | `fb15dc60ad2dab6d374b2d709cd46967de749d6c30139924065e2b26a89717cf` |
-| Linux x64 | Debian 12 glibc 基线的 CLI，解包后运行 `music-tag-cli`。 [TAR.GZ](../dist/releases/Riffden-2.0.0-linux-x64-12f8921/MusicTag-Linux-x64.tar.gz) · [校验文件](../dist/releases/Riffden-2.0.0-linux-x64-12f8921/MusicTag-Linux-x64.tar.gz.sha256) | `4a01b3d156d127b72b14f1e656be1beb2fabe8e9b6eb8ab4284ee4c39adc2a38` |
+| Windows x64 | 便携 ZIP 与解压目录，运行 `MusicTag.WinUI.exe`。当时归档为 `Riffden-2.0.0-win-x64-12f8921.zip`。 | `fb15dc60ad2dab6d374b2d709cd46967de749d6c30139924065e2b26a89717cf` |
+| Linux x64 | Debian 12 glibc 基线的 CLI，解包后运行 `music-tag-cli`。当时归档为 `Riffden-2.0.0-linux-x64-12f8921/MusicTag-Linux-x64.tar.gz`。 | `4a01b3d156d127b72b14f1e656be1beb2fabe8e9b6eb8ab4284ee4c39adc2a38` |
 
 原便携安装、曲库和旧历史保留原位置。新包包含应用、运行库、资源、许可证与使用说明。实网结果和本地测试都使用隔离的数据目录。

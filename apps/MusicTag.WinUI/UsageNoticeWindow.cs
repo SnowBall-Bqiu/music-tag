@@ -25,7 +25,8 @@ internal sealed partial class UsageNoticeWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var page = new StackPanel { Spacing = 10, Margin = new Thickness(0, 0, 18, 4) };
+        // Leave the keyboard focus rectangle clear of the first glyph on each line.
+        var page = new StackPanel { Spacing = 10, Margin = new Thickness(6, 4, 18, 6) };
         bool loaded = LegalDocuments.RenderCopyright(page);
         var scroll = new ScrollView
         {

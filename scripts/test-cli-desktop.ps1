@@ -255,7 +255,7 @@ function Test-RiffdenRename {
 }
 
 function Invoke-RiffdenTestNotice {
-    param([ValidateSet('Confirm','Exit','Close','Local')][string]$Choice)
+    param([ValidateSet('Confirm','Exit','Close','CloseAtEnd','Local')][string]$Choice)
     # Never target an installed application. Only exercise the fresh isolated fixture.
     if ($runName -notmatch '^cli-desktop-[a-f0-9]{32}$' -or $run -ne (Join-Path $build $runName) -or
         $gui -ne (Join-Path $run 'MusicTag.WinUI.exe')) {
@@ -312,6 +312,9 @@ function Invoke-RiffdenTestNotice {
     if (!$pattern.Current.VerticallyScrollable -or $pattern.Current.VerticalScrollPercent -gt 0.1) {
         throw 'The notice must open at the beginning of the full statement'
     }
+    $preview = $Hosted -and $Choice -eq 'Confirm' -and ($NoticeOnly -or $HostedGroup -eq 'Layout') -and
+        $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+    if ($preview) { & (Join-Path $PSScriptRoot 'capture-test-notice.ps1') start }
     if ($Choice -ne 'Exit') {
         $pattern.SetScrollPercent(-1,45)
         $timer.Restart()
@@ -323,7 +326,7 @@ function Invoke-RiffdenTestNotice {
             throw 'Partial scroll must leave both choices disabled'
         }
     }
-    if ($Choice -in 'Local','Confirm') {
+    if ($Choice -in 'Local','Confirm','CloseAtEnd') {
         $pattern.SetScrollPercent(-1,99)
         $timer.Restart()
         while ($pattern.Current.VerticalScrollPercent -lt 98.8 -and $timer.ElapsedMilliseconds -lt 6000) {
@@ -347,22 +350,23 @@ function Invoke-RiffdenTestNotice {
         if ((Invoke-RiffdenCheck @('desktop','instances')).instances.Count -ne 0) {
             throw 'Scrolling alone started the desktop'
         }
-        if ($Choice -eq 'Local' -and ((Test-Path -LiteralPath "$run/MusicTag.settings.json") -or (Test-Path -LiteralPath "$run/MusicTag.db"))) {
+        if ($Choice -in 'Local','CloseAtEnd' -and ((Test-Path -LiteralPath "$run/MusicTag.settings.json") -or (Test-Path -LiteralPath "$run/MusicTag.db"))) {
             throw 'Scrolling alone created user data'
         }
         if ($Choice -eq 'Confirm' -and (Get-Content -Raw -Encoding utf8 -LiteralPath "$run/MusicTag.settings.json" | ConvertFrom-Json).network_choice -ne 'ask') {
             throw 'Scrolling alone changed the stored preference'
         }
+        if ($preview) { & (Join-Path $PSScriptRoot 'capture-test-notice.ps1') end }
         Write-Host "PASS inline copyright scroll locks both choices until the last line without accepting ($Choice)"
     }
-    if ($Choice -eq 'Close') {
+    if ($Choice -in 'Close','CloseAtEnd') {
         if (!$desktop.CloseMainWindow()) { throw 'Cannot close usage notice' }
     } else {
         $button = if ($Choice -eq 'Confirm') { $confirm } elseif ($Choice -eq 'Local') { $localButton } else { $exitButton }
         if ($button.Current.ProcessId -ne $desktop.Id) { throw 'Unexpected notice target' }
         $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
-    if ($Choice -in 'Exit','Close') {
+    if ($Choice -in 'Exit','Close','CloseAtEnd') {
         if (!$desktop.WaitForExit(12000) -or $desktop.ExitCode) { throw 'Declined usage notice did not exit cleanly' }
         if ((Test-Path -LiteralPath "$run/MusicTag.db") -or (Test-Path -LiteralPath "$run/MusicTag.settings.json") -or
             (Get-FileHash -LiteralPath $track).Hash -ne $original) { throw 'Declining notice changed application or audio data' }
@@ -604,7 +608,7 @@ try {
     $originalTak = (Get-FileHash -LiteralPath $tak).Hash
     $gui = Join-Path $run 'MusicTag.WinUI.exe'
     $launchName = '"' + [IO.Path]::GetFileName($track) + '"'
-    foreach ($choice in 'Exit','Close') {
+    foreach ($choice in 'Exit','Close','CloseAtEnd') {
         $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
         Invoke-RiffdenTestNotice $choice
         $desktop.Dispose()

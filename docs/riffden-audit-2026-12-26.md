@@ -22,7 +22,7 @@
 
 ## 如何看证据
 
-原定范围以已确认的 [Riffden 功能完善计划](https://chatgpt.com/space/page_1e01de56394c81918f4fa7c82bb23f81)、[31 组差距的统一验收清单](https://chatgpt.com/space/page_a7928d704538819184d5aad9a6cb0588)、[Riffden CLI 规划](https://chatgpt.com/space/page_794c12eebec481919fcdca330abf125e)、[CLI 命令与验收清单](https://chatgpt.com/space/page_6fd15f1529b48191a53f7900e35a83ce) 和本项目两段需求记录为依据。后续用户明确变更优先，草案中的示例命令名不强求逐字相同。两份规划页面的状态均为 done，没有更改页面或任务状态。
+调查依据包括 Riffden 功能完善计划、31 组差距的统一验收清单、CLI 规划和两次需求确认。后续明确变更优先，草案中的示例命令名可以调整。公开对照见[原定计划 31 项验收](riffden-fixes-2026-12-27.md#原定计划-31-项验收)和[CLI 原计划](riffden-fixes-2026-12-27.md#cli-原计划)。下文的源码行号记录调查时的位置，后续代码有调整。
 
 再对照 [当前 README](../README.md)、[迁移状态表](../apps/MusicTag.WinUI/MIGRATION_STATUS.md)、[旧版 31 项差异基线](music-tag-v1-gap-audit.md)、[本地统一验收记录](riffden-unified-acceptance.md)、[CLI 使用说明](../skills/riffden/references/usage.md) 和旧版还原源码。旧代码有混淆，仅采用能核实的实际入口、设置和读写方式。
 

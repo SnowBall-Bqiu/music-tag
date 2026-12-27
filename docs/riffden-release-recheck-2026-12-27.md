@@ -1,4 +1,6 @@
-# Riffden 2.0.0 发布验收
+# Riffden 2.0.0 初版发布验收
+
+> 本文记录初版 `d78dfb6`，下表校验值只适用于当时的文件。重发仍使用 `v2.0.0` 标签，请按[新版发布说明](releases/v2.0.0.md)从 [GitHub 发布页](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 重新下载程序包和对应校验文件。
 
 2026-12-27 · [原始调查](riffden-audit-2026-12-26.md) · [95 条修复和 31 项计划的逐项对照](riffden-fixes-2026-12-27.md) · [本轮机器可读证据](riffden-recheck-2026-12-27.json) · [复测步骤](../TESTING.md)
 
@@ -10,7 +12,7 @@
 
 ## 正式发布与回验
 
-[Riffden v2.0.0 · 给每首歌一个小窝 / A Cozy Home for Every Song (｡･ω･｡)ﾉ](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 于 2026-12-27 03:24 UTC 公开。GitHub 的最新正式版本接口指向该条目，标签 `v2.0.0` 和本地取回的标签均指向 `d78dfb6ad502eb6dd8935e80074135556474a705`。[双语说明](releases/v2.0.0.md)与线上正文一致。按取回的标签重新导出 212 个源码及仓库文件，归档与本地验收所用源码逐字节一致。
+[Riffden v2.0.0 · 给每首歌一个小窝 / A Cozy Home for Every Song (｡･ω･｡)ﾉ](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) 于 2026-12-27 03:24 UTC 公开。当时 GitHub 的最新正式版本接口指向该条目，标签 `v2.0.0` 和本地取回的标签均指向 `d78dfb6ad502eb6dd8935e80074135556474a705`。初版双语说明与当时的线上正文一致。按取回的标签重新导出 212 个源码及仓库文件，归档与本地验收所用源码逐字节一致。
 
 从草稿和公开下载地址分别取回 Windows ZIP、Linux TAR.GZ 和各自的校验文件。四个附件的长度、SHA-256 和全部字节均与本地验收文件一致。发布后 Windows 默认网络查询与 Linux 临时诊断通道均读到 `latest_version=v2.0.0`、`status=up_to_date`、`available=false`，标题及链接正确。下文的 `no_release` 是发布之前的测试记录。本机 Docker 和 WSL 默认网络仍有回环地址限制。
 
@@ -18,10 +20,10 @@
 
 两端使用公开验收分支的同一份[源码快照](https://github.com/SnowBall-Bqiu/music-tag/commit/d78dfb6ad502eb6dd8935e80074135556474a705)。已与本地功能提交 `3248d62` 比对，应用、核心、原生桥、依赖锁、构建与测试文件一致。公开分支没有附带私人音乐、凭据、测试日志或本地报告。远端 `main` 保持原样。
 
-| 平台 | 本地下载 | SHA-256 |
+| 平台 | 初版归档名称 | SHA-256 |
 | --- | --- | --- |
-| Windows x64 | [便携 ZIP](../dist/releases/Riffden-2.0.0-win-x64-d78dfb6.zip) · [校验文件](../dist/releases/Riffden-2.0.0-win-x64-d78dfb6.zip.sha256) | `a6f8a894780d502cf07705066415027e8cfb8ea9964a3e847d37c66d06f6797b` |
-| Linux x64 | [TAR.GZ](../dist/releases/Riffden-2.0.0-linux-x64-d78dfb6/MusicTag-Linux-x64.tar.gz) · [校验文件](../dist/releases/Riffden-2.0.0-linux-x64-d78dfb6/MusicTag-Linux-x64.tar.gz.sha256) | `fb8fa9e4db1efbc446858d67e26889807c2edae23c2025f39af27d8640cee394` |
+| Windows x64 | `Riffden-2.0.0-win-x64-d78dfb6.zip` | `a6f8a894780d502cf07705066415027e8cfb8ea9964a3e847d37c66d06f6797b` |
+| Linux x64 | `MusicTag-Linux-x64.tar.gz` | `fb8fa9e4db1efbc446858d67e26889807c2edae23c2025f39af27d8640cee394` |
 
 Windows 解压到一个新的可写目录后运行 `MusicTag.WinUI.exe` 或 `music-tag-cli.exe`。Linux 用 `tar -xzf MusicTag-Linux-x64.tar.gz` 保留执行权限，再运行 `./MusicTag-Linux-x64/music-tag-cli info`。旧便携目录包含设置、数据库、备份和可能尚待恢复的记录。升级前请先关闭旧程序并完整备份旧目录，保留原安装，待确认迁移结果后再整理。
 
