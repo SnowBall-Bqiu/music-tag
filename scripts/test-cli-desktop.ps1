@@ -24,7 +24,7 @@ $run = Join-Path $build $runName
 $cli = Join-Path $run 'music-tag-cli.exe'
 $track = Join-Path $run ("test " + [char]0x97f3 + [char]0x4e50 + '.wav')
 $forwardedName = 'test ' + [char]0x53cc + [char]0x58f0 + '.tak'
-$forwardedDir = Join-Path $run 'forwarded'
+$forwardedDir = Join-Path $run ('forwarded #' + [char]0x66f2 + ' 100%')
 $tak = Join-Path $forwardedDir $forwardedName
 $desktop = $null
 $forwarder = $null
@@ -388,6 +388,7 @@ $priorTemp = $env:TEMP
 $priorTmp = $env:TMP
 $priorCredentialDir = $env:RIFFDEN_CREDENTIAL_DIR
 $env:RIFFDEN_CREDENTIAL_DIR = Join-Path $run 'credentials'
+$completed = $false
 try {
     if ($Platform) { $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path (Join-Path $run 'temp')).FullName }
     Copy-RiffdenRuntime
@@ -516,6 +517,7 @@ try {
     Test-RiffdenRename
     if ($Extended) { & (Join-Path $PSScriptRoot 'test-desktop-extended.ps1') }
     Write-Host "PASS verified $($checkedOperations.Count) command result contracts. $(($checkedOperations | Sort-Object) -join ' ')"
+    $completed = $true
 } finally {
     $env:TEMP = $priorTemp
     $env:TMP = $priorTmp
@@ -540,6 +542,11 @@ try {
     $created = Get-Item -LiteralPath $run
     if ($created.Parent.FullName -eq $build -and $created.Name -eq $runName -and
         -not ($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Remove-Item -LiteralPath $created.FullName -Recurse -Force
+        try { Remove-Item -LiteralPath $created.FullName -Recurse -Force }
+        catch {
+            if ($completed) { throw }
+            # Report the original test failure even if cleanup failed too.
+            Write-Warning "Desktop test cleanup also failed. $($_.Exception.Message)"
+        }
     }
 }
