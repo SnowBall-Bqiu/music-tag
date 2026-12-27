@@ -10,6 +10,14 @@ pub fn import(path: &Path) -> Result<Picture> {
     }
     picture(fs::read(path)?)
 }
+
+pub(crate) async fn download(url: &str) -> Result<Picture> {
+    let response = music_tag_providers::download_cover_for_decode(url)
+        .await
+        .map_err(|message| Error::new("download", message))?;
+    response.decode(picture)
+}
+
 pub fn picture(data: Vec<u8>) -> Result<Picture> {
     if data.len() > 100 * 1024 * 1024 {
         return Err(Error::new("cover", "封面文件超过100 MiB"));
@@ -254,6 +262,20 @@ fn fit_byte_limit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_image_decoder_rejects_signature_only_gif_but_accepts_the_complete_file() {
+        let mut file = Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(1, 1)
+            .write_to(&mut file, ImageFormat::Gif)
+            .unwrap();
+        let gif = file.into_inner();
+        let truncated = picture(gif[..6].to_vec()).unwrap_err();
+        assert_eq!(truncated.code, "image");
+        let decoded = picture(gif.clone()).unwrap();
+        assert_eq!(decoded.mime_type, "image/gif");
+        assert_eq!(decoded.data, gif);
+    }
 
     #[test]
     fn artwork_byte_limit_reduces_jpeg_and_preserves_picture_metadata() {

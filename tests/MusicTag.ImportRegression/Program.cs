@@ -26,6 +26,8 @@ if (!OperatingSystem.IsWindows())
     ("saved settings contain no workspaces or excluded paths", SettingsContainNoSources),
     ("saved window placement fits the current screen and preserves maximize state", DesktopPlacementFitsScreen),
     ("startup updates respect the setting, ignored versions and offline failures", StartupUpdatesRespectPreferences),
+    ("manual update failure clears the last successful release link", ManualUpdatesClearOldResults),
+    ("artwork retries can switch sources without changing the original candidate", OtherCoverSource),
     ("window, update, naming and filter preferences survive reopening settings", DesktopPreferencesRoundtrip)
 ];
 
@@ -394,6 +396,40 @@ static async Task StartupUpdatesRespectPreferences()
     var offline = await StartupUpdateNotice.CheckAsync(true,
         () => Task.FromException<JsonElement>(new HttpRequestException("Offline fixture")));
     Check(StartupUpdateNotice.VersionToShow(offline, "v2.4.9") is null, "An offline update check should let startup continue without a notice");
+}
+
+static async Task ManualUpdatesClearOldResults()
+{
+    var vm = new MainViewModel();
+    const string page = "https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.1.0";
+    vm.Core.Handlers["check_update"] = _ => Task.FromResult<object>(new
+    {
+        latest_version = "v2.1.0", message = "New release", url = page, source = "github_releases_latest"
+    });
+    await vm.CheckUpdateAsync();
+    NoError(vm);
+    Equal(page, vm.UpdateUrl, "Confirmed release URL");
+    Check(vm.UpdateMessage.Contains("v2.1.0") && vm.UpdateMessage.Contains("GitHub"), "Missing version or page source");
+    vm.Core.Handlers["check_update"] = _ => Task.FromException<object>(new CoreException("update", "Offline fixture"));
+    await vm.CheckUpdateAsync();
+    Check(vm.HasError && vm.UpdateUrl.Length == 0 && vm.UpdateMessage.Length == 0, "A failed check retained a stale release link");
+}
+
+static Task OtherCoverSource()
+{
+    SearchResult[] candidates = [
+        new() { Provider = "musicbrainz", CoverUrl = "first" },
+        new() { Provider = "musicbrainz", CoverUrl = "second" },
+        new() { Provider = "itunes", CoverUrl = null },
+        new() { Provider = "itunes", CoverUrl = "first" },
+        new() { Provider = "kuwo", CoverUrl = "third" }
+    ];
+    Check(ReferenceEquals(candidates[4], SearchResult.OtherCoverSource(candidates, 0)), "Skipped an alternative source or used the same image");
+    Check(ReferenceEquals(candidates[0], SearchResult.OtherCoverSource(candidates, 4)), "Cannot wrap to the first source");
+    Check(SearchResult.OtherCoverSource(candidates[..2], 0) is null && SearchResult.OtherCoverSource(candidates, -1) is null
+        && SearchResult.OtherCoverSource([], 0) is null, "Cannot retry without a different source and active selection");
+    Equal("first", candidates[0].CoverUrl!, "Selecting an alternative overwrote the original");
+    return Task.CompletedTask;
 }
 
 static async Task DesktopPreferencesRoundtrip()

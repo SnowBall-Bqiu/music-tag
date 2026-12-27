@@ -1,12 +1,18 @@
 //! Read-only update notices from this application's GitHub releases.
 //! This module never downloads assets, installs updates, or opens a browser.
 
-use reqwest::{Client, Url};
+use super::{
+    http::{self, Failure},
+    routes,
+};
+use reqwest::{Client, StatusCode, header::LOCATION};
 use serde_json::{Value, json};
 use std::{sync::OnceLock, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 
 const RELEASES: &str = "https://github.com/SnowBall-Bqiu/music-tag/releases";
+const LATEST: &str = "https://github.com/SnowBall-Bqiu/music-tag/releases/latest";
+const BUDGET: Duration = Duration::from_secs(12);
 const ENDPOINT: &str = "https://api.github.com/repos/SnowBall-Bqiu/music-tag/releases/latest";
 
 /// The caller passes its running application version. Only stable, three-part
@@ -38,10 +44,11 @@ fn release_status(version: &str, current: [u64; 3], release: Option<Value>) -> V
     let available = latest > current;
     let url = release["html_url"]
         .as_str()
-        .and_then(release_url)
-        .unwrap_or_else(|| RELEASES.into());
+        .filter(|value| *value == format!("{RELEASES}/tag/{tag}"))
+        .unwrap_or(RELEASES);
     json!({"available":available,"status":if available {"update_available"}else{"up_to_date"},
         "current_version":version,"latest_version":tag,
+        "source":release["source"].as_str().unwrap_or("github_api"),
         "name":release["name"].as_str().unwrap_or(tag),"url":url,
         "published_at":release["published_at"].as_str(),
         "notes":release["body"].as_str().unwrap_or("").chars().take(32_768).collect::<String>(),
@@ -60,17 +67,17 @@ async fn latest() -> Result<Option<Value>, String> {
     }
     let client = CLIENT
         .get_or_init(|| {
-            Client::builder()
+            routes::scoped(Client::builder(), routes::UPDATE)?
                 .user_agent(super::USER_AGENT)
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(12))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .map_err(|error| format!("无法初始化更新客户端：{error}"))
+                .map_err(|_| "无法初始化更新客户端".into())
         })
         .as_ref()
         .map_err(Clone::clone)?;
-    let value = fetch_release(client, ENDPOINT).await?;
+    let value = fetch_release(client, ENDPOINT, LATEST).await?;
     *cache = Some((Instant::now(), value.clone()));
     Ok(value)
 }
@@ -78,15 +85,16 @@ async fn latest() -> Result<Option<Value>, String> {
 pub(super) async fn fetch_release(
     client: &Client,
     endpoint: &str,
+    web: &str,
 ) -> Result<Option<Value>, String> {
-    use super::http::{Failure, get};
-    use reqwest::StatusCode;
-
+    let start = Instant::now();
     let request = client
         .get(endpoint)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2026-03-10");
-    let bytes = match get(request, "github", 1024 * 1024, Duration::from_secs(12)).await {
+    // Reserve a portion of the original budget for a single official web check.
+    // Neither endpoint may redirect the client to a different page or repository.
+    let bytes = match http::get(request, "github", 1024 * 1024, Duration::from_secs(8)).await {
         Ok(bytes) => bytes,
         Err(Failure::Status(StatusCode::NOT_FOUND, _)) => return Ok(None),
         Err(Failure::Status(StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS, _)) => {
@@ -95,39 +103,111 @@ pub(super) async fn fetch_release(
         Err(Failure::Status(status, _)) if status.is_redirection() => {
             return Err("GitHub 更新端点发生重定向，未向其他仓库发起请求".into());
         }
-        Err(Failure::Transport(error)) if error.is_connect() => {
-            if let Some(issue) = super::certificate_issue(&error) {
-                return Err(format!("GitHub：{issue}"));
+        Err(error) if allow_web_check(&error) => {
+            let remaining = BUDGET.saturating_sub(start.elapsed());
+            if !remaining.is_zero() {
+                match tokio::time::timeout(remaining, web_release(client, web)).await {
+                    Ok(Ok(release)) => return Ok(Some(release)),
+                    Ok(Err(e)) if !allow_web_check(&e) => {
+                        return Err(format!("GitHub 发行页：{}", e.message()));
+                    }
+                    _ => (),
+                }
             }
-            if endpoint == ENDPOINT && github_on_loopback().await {
-                return Err("无法连接 GitHub 更新服务。api.github.com 仅解析到本机回环地址，请检查 hosts、容器 DNS 和本地代理是否可用".into());
+            if endpoint == ENDPOINT && web == LATEST && github_on_loopback().await {
+                return Err("GitHub API 和发行页都只解析到回环地址，当前环境无法连接宿主机服务。请检查本机 DNS 或设置 RIFFDEN_UPDATE_PROXY".into());
             }
-            return Err(format!("GitHub 更新服务：{}", super::network_error(error)));
+            return Err(format!("无法访问 GitHub API 和发行页。{}", error.message()));
         }
         Err(error) => return Err(format!("GitHub 更新服务：{}", error.message())),
     };
-    let value: Value =
+    let mut value: Value =
         serde_json::from_slice(&bytes).map_err(|_| "GitHub 更新服务未返回有效 JSON")?;
     if !value.is_object() {
         return Err("GitHub 发行信息不是有效对象".into());
     }
+    value["source"] = json!("github_api");
     Ok(Some(value))
 }
 
-// Diagnostic only. A working local proxy must still be allowed. Never replace
-// the system resolver, redirect to another host or log proxy values.
+fn allow_web_check(error: &Failure) -> bool {
+    match error {
+        Failure::Timeout => true,
+        Failure::Transport(e) => {
+            !e.is_redirect()
+                && !e.is_builder()
+                && super::certificate_issue(e).is_none()
+                && (e.is_connect()
+                    || e.is_timeout()
+                    || e.is_body()
+                    || e.is_decode()
+                    || e.is_request())
+        }
+        Failure::Status(status, Some(wait)) => {
+            matches!(status.as_u16(), 502..=504) && wait.is_zero()
+        }
+        _ => false,
+    }
+}
+
+async fn web_release(client: &Client, web: &str) -> Result<Value, Failure> {
+    let _permit = super::network::acquire_for("github")
+        .await
+        .map_err(Failure::Other)?;
+    let response = client.get(web).send().await.map_err(Failure::Transport)?;
+    if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return Err(Failure::Status(response.status(), None));
+    }
+    let mut locations = response.headers().get_all(LOCATION).iter();
+    let tag = locations
+        .next()
+        .filter(|_| locations.next().is_none())
+        .and_then(|header| header.to_str().ok())
+        .and_then(tag_from_location)
+        .ok_or_else(|| Failure::Other("无法核实此仓库的正式版标签，未跟随重定向".into()))?;
+    Ok(
+        json!({"tag_name":tag,"html_url":format!("{RELEASES}/tag/{tag}"),"source":"github_releases_latest"}),
+    )
+}
+
+fn tag_from_location(raw: &str) -> Option<&str> {
+    // Compare the raw value before any URL parser can normalize slashes or "..".
+    let path = raw.strip_prefix("https://github.com").unwrap_or(raw);
+    let tag = path.strip_prefix("/SnowBall-Bqiu/music-tag/releases/tag/")?;
+    if tag.trim() != tag {
+        return None;
+    }
+    stable_version(tag)?;
+    Some(tag)
+}
+
+// Diagnostic only. Never replace the resolver or assume a working local proxy
+// is unavailable just because the domain resolves to a loopback address.
 async fn github_on_loopback() -> bool {
-    if ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+    if [
+        routes::UPDATE,
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
     {
         return false;
     }
-    let lookup = tokio::net::lookup_host(("api.github.com", 443));
-    match tokio::time::timeout(Duration::from_millis(500), lookup).await {
-        Ok(Ok(addresses)) => only_loopback(addresses.map(|addr| addr.ip())),
-        _ => false,
+    async fn local(name: &str) -> bool {
+        tokio::net::lookup_host((name, 443))
+            .await
+            .is_ok_and(|addresses| only_loopback(addresses.map(|addr| addr.ip())))
     }
+    matches!(
+        tokio::time::timeout(Duration::from_millis(500), async {
+            tokio::join!(local("api.github.com"), local("github.com"))
+        })
+        .await,
+        Ok((true, true))
+    )
 }
 
 fn only_loopback(mut addresses: impl Iterator<Item = std::net::IpAddr>) -> bool {
@@ -159,28 +239,6 @@ fn stable_version(value: &str) -> Option<[u64; 3]> {
     Some(version)
 }
 
-fn release_url(value: &str) -> Option<String> {
-    let url = Url::parse(value).ok()?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some_and(|port| port != 443)
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    let path = url.path().to_ascii_lowercase();
-    if path == "/snowball-bqiu/music-tag/releases"
-        || path.starts_with("/snowball-bqiu/music-tag/releases/tag/")
-    {
-        Some(url.to_string())
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +252,46 @@ mod tests {
         assert!(!only_loopback([local, other].into_iter()));
         assert!(!only_loopback([other, v6].into_iter()));
         assert!(!only_loopback(std::iter::empty()));
+    }
+
+    #[test]
+    fn web_release_accepts_only_an_exact_stable_tag_in_this_repository() {
+        let root = "/SnowBall-Bqiu/music-tag/releases/tag/";
+        for prefix in [root.to_owned(), format!("https://github.com{root}")] {
+            for tag in ["v2.0.0", "1.20.3"] {
+                assert_eq!(tag_from_location(&format!("{prefix}{tag}")), Some(tag));
+            }
+            for tag in [
+                "v2.0.0-rc1",
+                "v0.02.3",
+                "v2.0.0+build",
+                "../v2.0.0",
+                "v2.0.0/../v2.0.0",
+                "%762.0.0",
+                "v2.0.0?a",
+                "v2.0.0#x",
+                "v2.0.0 ",
+                " v2.0.0",
+                "v2.0.0\\",
+                "",
+                "v2.0.0/",
+            ] {
+                assert!(tag_from_location(&format!("{prefix}{tag}")).is_none());
+            }
+        }
+        for wrong in [
+            "http://github.com",
+            "//github.com",
+            "https://github.com:444",
+            "https://github.com.malicious.invalid",
+            "https://github.com@invalid.invalid",
+            "https://other.invalid",
+            "https://github.com/a/..",
+            "https://github.com//",
+        ] {
+            assert!(tag_from_location(&format!("{wrong}{root}v2.0.0")).is_none());
+        }
+        assert!(tag_from_location("/another/music-tag/releases/tag/v2.0.0").is_none());
     }
 
     #[test]

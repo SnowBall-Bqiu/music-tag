@@ -210,6 +210,32 @@ fn maps_verified_disc_genre_and_comment_fields_without_guessing() {
 }
 
 #[test]
+fn metadata_redirects_and_images_respect_the_selected_origin() {
+    let origin = Url::parse("https://ws.audioscrobbler.com/2.0/").unwrap();
+    assert!(metadata_redirect(&origin, &origin.join("next").unwrap()));
+    for url in [
+        "http://ws.audioscrobbler.com/",
+        "https://wrong.invalid/",
+        "https://ws.audioscrobbler.com:444/",
+    ] {
+        assert!(!metadata_redirect(&origin, &Url::parse(url).unwrap()));
+    }
+    assert_eq!(
+        itunes_image(&json!({"artworkUrl100":"http://is1.mzstatic.com/cover.jpg"})).as_deref(),
+        Some("https://is1.mzstatic.com/cover.jpg")
+    );
+    assert!(itunes_image(&json!({"artworkUrl100":"https://img2.kuwo.cn/wrong.jpg"})).is_none());
+    let item = json!({"id":"00000000-1111-4444-8888-aaaaaaaaaaaa","title":"Example",
+        "releases":[{"id":"00000000-2222-4444-8888-aaaaaaaaaaaa","cover-art-archive":{"front":false}}]});
+    assert!(
+        parse_song("musicbrainz", &item)
+            .unwrap()
+            .cover_url
+            .is_none()
+    );
+}
+
+#[test]
 fn dates_and_lyrics_preserve_unicode_and_decode_only_once() {
     assert_eq!(year_from_millis(1), Some("1970".into()));
     assert_eq!(year_from_millis(1_704_067_200_000), Some("2024".into()));

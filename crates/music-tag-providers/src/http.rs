@@ -50,6 +50,10 @@ impl Failure {
                 // An absent header permits our own backoff. An HTTP date or
                 // invalid value must never be mistaken for a zero-second wait.
                 let wait = (*wait)?;
+                if provider == "github" && !wait.is_zero() {
+                    // A directed cooldown is not a reason to try the web route.
+                    return None;
+                }
                 (wait <= Duration::from_secs(10)).then_some(backoff.max(wait))
             }
             Self::Transport(e)

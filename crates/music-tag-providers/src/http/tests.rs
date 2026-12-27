@@ -98,7 +98,7 @@ async fn artwork_discards_partial_body_and_does_not_retry_missing_art() {
 async fn github_retries_gateway_errors_but_preserves_distinct_terminal_states() {
     let f = Fixture::serve(&["502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", OK]).await;
     assert!(
-        fetch_release(&client(), f.url.as_str())
+        fetch_release(&client(), f.url.as_str(), f.url.as_str())
             .await
             .unwrap()
             .is_some()
@@ -106,7 +106,7 @@ async fn github_retries_gateway_errors_but_preserves_distinct_terminal_states() 
     assert_eq!(f.calls(), 2);
     let missing = Fixture::serve(&[MISSING, OK]).await;
     assert!(
-        fetch_release(&client(), missing.url.as_str())
+        fetch_release(&client(), missing.url.as_str(), missing.url.as_str())
             .await
             .unwrap()
             .is_none()
@@ -122,9 +122,74 @@ async fn github_retries_gateway_errors_but_preserves_distinct_terminal_states() 
         ("200 OK\r\nContent-Length: 1\r\n\r\n<", "JSON"),
     ] {
         let f = Fixture::serve(&[reply, OK]).await;
-        let message = fetch_release(&client(), f.url.as_str()).await.unwrap_err();
+        let message = fetch_release(&client(), f.url.as_str(), f.url.as_str())
+            .await
+            .unwrap_err();
         assert!(message.contains(expected) && !message.contains("PRIVATE"));
         assert_eq!(f.calls(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_single_official_page_check_can_recover_an_outage_but_never_follows_locations() {
+    const WEB: &str = "302 Found\r\nLocation: https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.1.0\r\nContent-Length: 0\r\n\r\n";
+    let api = Fixture::serve(&[BUSY]).await;
+    let web = Fixture::serve(&[WEB, OK]).await;
+    let result = network::with_network_concurrency(
+        1,
+        fetch_release(&client(), api.url.as_str(), web.url.as_str()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(api.calls(), 3);
+    assert_eq!(web.calls(), 1);
+    assert_eq!(result["source"], "github_releases_latest");
+    assert_eq!(result["tag_name"], "v2.1.0");
+    assert_eq!(
+        result["html_url"],
+        "https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.1.0"
+    );
+
+    let healthy = Fixture::serve(&[OK]).await;
+    assert_eq!(
+        fetch_release(&client(), healthy.url.as_str(), web.url.as_str())
+            .await
+            .unwrap()
+            .unwrap()["source"],
+        "github_api"
+    );
+    for stop in [
+        MISSING,
+        "429 Limited\r\nContent-Length: 0\r\n\r\n",
+        "503 Busy\r\nRetry-After: 8\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nContent-Length: 3\r\n\r\nbad",
+        "200 OK\r\nContent-Length: 2\r\n\r\n[]",
+        "200 OK\r\nContent-Length: 9999999\r\n\r\n",
+        WEB,
+    ] {
+        let rejected = Fixture::serve(&[stop]).await;
+        let reply = fetch_release(&client(), rejected.url.as_str(), web.url.as_str()).await;
+        assert!(reply.is_err() || (stop == MISSING && reply.unwrap().is_none()));
+        assert_eq!(rejected.calls(), 1);
+        assert_eq!(web.calls(), 1);
+    }
+}
+
+#[tokio::test]
+async fn web_release_rejects_ambiguous_redirects_and_cannot_invent_a_version() {
+    let api = Fixture::serve(&[""]).await;
+    for reply in [
+        OK,
+        "302 Found\r\nLocation: /wrong/repo/releases/tag/v3.0.0\r\nContent-Length: 0\r\n\r\n",
+        "302 Found\r\nLocation: /SnowBall-Bqiu/music-tag/releases/tag/v3.0.0\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n",
+    ] {
+        let web = Fixture::serve(&[reply, OK]).await;
+        let error = fetch_release(&client(), api.url.as_str(), web.url.as_str())
+            .await
+            .unwrap_err();
+        assert!(!error.contains("PRIVATE") && !error.contains("wrong"));
+        assert_eq!(web.calls(), 1);
     }
 }
 

@@ -30,8 +30,14 @@ public sealed partial class MainWindow
             "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><StackPanel Padding='4,6'><TextBlock Text='{Binding Title}' FontWeight='SemiBold'/><TextBlock Text='{Binding Subtitle}' FontSize='12' Opacity='0.7' TextWrapping='Wrap'/></StackPanel></DataTemplate>");
         var thumbnail = new Image { Height = 128, Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var preview = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        var retry = new Button { Content = L10n.T("重试预览") };
+        var other = new Button();
+        var recovery = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Visibility = Visibility.Collapsed };
+        recovery.Children.Add(retry);
+        recovery.Children.Add(other);
         var content = new StackPanel { Spacing = 10 };
-        foreach (var item in new UIElement[] { query, controls, providers, message, results, thumbnail })
+        foreach (var item in new UIElement[] { query, controls, providers, message, results, preview, recovery, thumbnail })
             content.Children.Add(item);
         var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog
@@ -42,6 +48,16 @@ public sealed partial class MainWindow
         };
 
         var pictures = new Dictionary<SearchResult, Picture>();
+        SearchResult[] candidates = [];
+        SearchResult? alternative = null;
+        bool cancelled = false;
+        void ResetPreview()
+        {
+            alternative = null;
+            preview.Text = "";
+            preview.Visibility = recovery.Visibility = Visibility.Collapsed;
+            cancelled = false;
+        }
         Picture? selectedPicture = null;
         Picture? approvedPicture = null;
         bool loading = false;
@@ -58,6 +74,7 @@ public sealed partial class MainWindow
         async Task LoadThumbnailAsync()
         {
             if (loading || IsAgentActive) return;
+            ResetPreview();
             selectedPicture = null;
             thumbnail.Source = null;
             thumbnail.Visibility = Visibility.Collapsed;
@@ -69,12 +86,8 @@ public sealed partial class MainWindow
                 bool loaded = await ViewModel.RunAsync("正在载入封面预览…", async () =>
                 {
                     if (!pictures.TryGetValue(candidate, out var picture))
-                    {
                         picture = await ViewModel.Core.ExecuteAsync<Picture>("cover_download", new { url = candidate.CoverUrl });
-                        while (pictures.Count > 0 && pictures.Values.Sum(p => (long)p.Data.Length) + picture.Data.Length > 32 * 1024 * 1024)
-                            pictures.Remove(pictures.Keys.First());
-                        pictures[candidate] = picture;
-                    }
+                    if (cancelled) return;
                     using var stream = new InMemoryRandomAccessStream();
                     using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
                     {
@@ -84,11 +97,27 @@ public sealed partial class MainWindow
                     stream.Seek(0);
                     var source = new BitmapImage { DecodePixelWidth = 256 };
                     await source.SetSourceAsync(stream);
+                    if (cancelled || !ReferenceEquals(results.SelectedItem, candidate)) return;
+                    // Cache only a successfully decoded preview of the selected result.
+                    if (!pictures.ContainsKey(candidate))
+                    {
+                        while (pictures.Count > 0 && pictures.Values.Sum(p => (long)p.Data.Length) + picture.Data.Length > 32 * 1024 * 1024)
+                            pictures.Remove(pictures.Keys.First());
+                        pictures[candidate] = picture;
+                    }
                     thumbnail.Source = source;
                     thumbnail.Visibility = Visibility.Visible;
                     selectedPicture = picture;
                 });
-                if (!loaded) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
+                if (!loaded || selectedPicture is null)
+                {
+                    pictures.Remove(candidate);
+                    preview.Text = cancelled ? L10n.T("任务已取消，编辑内容已保留。") : (ViewModel.HasError ? ViewModel.Error : ViewModel.Status);
+                    preview.Visibility = recovery.Visibility = Visibility.Visible;
+                    alternative = SearchResult.OtherCoverSource(candidates, results.SelectedIndex);
+                    other.Visibility = alternative is null ? Visibility.Collapsed : Visibility.Visible;
+                    if (alternative is not null) other.Content = L10n.F("查看 {0} 的结果", alternative.ProviderLabel);
+                }
             }
             finally { SetLoading(false); }
         }
@@ -98,6 +127,9 @@ public sealed partial class MainWindow
             if (loading || IsAgentActive) return;
             SetLoading(true);
             pictures.Clear();
+            ResetPreview();
+            message.Text = "";
+            candidates = [];
             selectedPicture = null;
             results.ItemsSource = null;
             thumbnail.Source = null;
@@ -114,7 +146,8 @@ public sealed partial class MainWindow
                         throw new InvalidOperationException(L10n.T("请至少选择一个搜索来源。"));
                     var data = await ViewModel.Core.ExecuteAsync("cover_search",
                         new { query = query.Text, kind = kind.SelectedValue as string ?? "song", providers = activeProviders });
-                    var candidates = data.GetProperty("results").Deserialize<SearchResult[]>(CoreClient.JsonOptions) ?? [];
+                    if (cancelled) return;
+                    candidates = data.GetProperty("results").Deserialize<SearchResult[]>(CoreClient.JsonOptions) ?? [];
                     results.ItemsSource = candidates;
                     var errors = data.GetProperty("errors").EnumerateArray()
                         .Select(error => $"{error.GetProperty("provider").GetString()}: {error.GetProperty("message").GetString()}");
@@ -123,16 +156,24 @@ public sealed partial class MainWindow
                     if (albums.Length > 0) errors = errors.Prepend(L10n.F("以下来源检索艺术家发行的专辑封面：{0}", string.Join(", ", albums)));
                     var fallback = modes.Where(kv => kv.Value.GetString() == "song_filter").Select(kv => kv.Name).ToArray();
                     if (fallback.Length > 0) errors = errors.Prepend(L10n.F("以下来源从歌曲结果中筛选封面：{0}", string.Join(", ", fallback)));
-                    message.Text = string.Join("\n", errors.Prepend(
-                        string.Format(L10n.T("找到 {0} 张可用封面。"), candidates.Length)));
+                    var notices = candidates.SelectMany(c => c.Warnings).Distinct().Select(L10n.T);
+                    message.Text = string.Join("\n", errors.Concat(notices).Prepend(
+                        L10n.F("找到 {0} 张候选封面。", candidates.Length)));
                 });
-                if (!searched) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
+                if (!searched || cancelled) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
             }
             finally { SetLoading(false); }
-            if (results.Items.Count != 0) results.SelectedIndex = 0;
+            if (!cancelled && results.Items.Count != 0) results.SelectedIndex = 0;
         }
 
         results.SelectionChanged += async (_, _) => await LoadThumbnailAsync();
+        retry.Click += async (_, _) => await LoadThumbnailAsync();
+        other.Click += (_, _) =>
+        {
+            if (loading || IsAgentActive || alternative is not { } next) return;
+            results.SelectedItem = next;
+            results.ScrollIntoView(next);
+        };
         search.Click += async (_, _) => await SearchAsync();
         query.KeyDown += async (_, args) =>
         {
@@ -140,10 +181,15 @@ public sealed partial class MainWindow
             args.Handled = true;
             await SearchAsync();
         };
-        cancel.Click += async (_, _) => await ViewModel.CancelAsync();
+        cancel.Click += async (_, _) =>
+        {
+            cancelled = true;
+            await ViewModel.CancelAsync();
+        };
         dialog.Closing += async (_, args) =>
         {
             if (!loading) return;
+            cancelled = true;
             args.Cancel = true;
             await ViewModel.CancelAsync();
         };

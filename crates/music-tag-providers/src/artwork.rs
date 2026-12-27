@@ -2,7 +2,7 @@
 //! track ID. The caller explicitly labels song-based fallbacks.
 use super::*;
 
-fn parse_item(provider: &str, kind: &str, row: &Value) -> Option<SearchResult> {
+pub(super) fn parse_item(provider: &str, kind: &str, row: &Value) -> Option<SearchResult> {
     let artist = kind == "artist";
     let mut result = SearchResult {
         provider: provider.into(),
@@ -16,7 +16,7 @@ fn parse_item(provider: &str, kind: &str, row: &Value) -> Option<SearchResult> {
             result.url = nonempty(text(row, "collectionViewUrl"));
             (
                 number(row, "collectionId")?,
-                text(row, "artworkUrl100").replace("100x100bb", "600x600bb"),
+                itunes_image(row)?.replace("100x100bb", "600x600bb"),
             )
         }
         "musicbrainz" => {
@@ -60,10 +60,7 @@ fn parse_item(provider: &str, kind: &str, row: &Value) -> Option<SearchResult> {
                     .and_then(Value::as_i64)
                     .and_then(year_from_millis);
             }
-            (
-                number(row, "id")?,
-                nonempty(text(row, "picUrl")).unwrap_or_else(|| text(row, "img1v1Url")),
-            )
+            (netease::item_id(row)?, netease::cover_url(row, artist)?)
         }
         "qq" => {
             let mid = nonempty(text(row, "mid"))
@@ -72,20 +69,28 @@ fn parse_item(provider: &str, kind: &str, row: &Value) -> Option<SearchResult> {
                 return None;
             }
             let name = nonempty(text(row, "name"))
-                .unwrap_or_else(|| text(row, if artist { "singerName" } else { "albumName" }));
+                .or_else(|| nonempty(text(row, if artist { "singerName" } else { "albumName" })))?;
             let prefix = if artist { "T001" } else { "T002" };
             if artist {
                 result.artists = vec![name]
             } else {
                 result.album = name;
+                result.year = year(&text(row, "publicTime"));
                 result.artists = artists(row, "singer");
                 if result.artists.is_empty() {
-                    result.artists = nonempty(text(row, "singerName")).into_iter().collect()
+                    result.artists = artists(row, "singer_list");
+                }
+                if result.artists.is_empty() {
+                    result.artists = nonempty(text(row, "singerName"))
+                        .or_else(|| nonempty(text(row, "singer")))
+                        .into_iter()
+                        .collect();
                 }
             }
             let image = format!("https://y.gtimg.cn/music/photo_new/{prefix}R500x500M000{mid}.jpg");
             (mid, image)
         }
+        "kuwo" => legacy_sources::kuwo::parse_artwork(kind, row, &mut result)?,
         "lastfm" => {
             let name = text(row, "name");
             if artist {
@@ -95,11 +100,7 @@ fn parse_item(provider: &str, kind: &str, row: &Value) -> Option<SearchResult> {
                 result.artists = nonempty(text(row, "artist")).into_iter().collect();
             }
             result.url = nonempty(text(row, "url"));
-            let image = row["image"]
-                .as_array()?
-                .iter()
-                .rev()
-                .find_map(|item| nonempty(text(item, "#text")))?;
+            let image = legacy_sources::lastfm_image(row)?;
             (nonempty(text(row, "mbid")).unwrap_or(name), image)
         }
         _ => return None,
@@ -127,10 +128,11 @@ async fn direct(
     region: &str,
     limit: usize,
 ) -> Result<Vec<SearchResult>, String> {
-    if !matches!(
+    if !(matches!(
         provider,
-        "itunes" | "musicbrainz" | "netease" | "qq" | "lastfm"
-    ) {
+        "itunes" | "musicbrainz" | "netease" | "qq" | "kuwo" | "lastfm"
+    ) || (provider == "kugou" && kind == "album"))
+    {
         return Ok(Vec::new());
     }
     let key = response_cache::Key::search(
@@ -145,14 +147,26 @@ async fn direct(
             if let Some(hit) = response_cache::get(&key).await {
                 return Ok(hit);
             }
+            if provider == "qq" {
+                return qq::search(client, query, kind, limit, key).await;
+            }
+            if provider == "kugou" {
+                let hits = legacy_sources::kugou_artwork(client, kind, query, limit).await?;
+                response_cache::put(key, hits.clone(), Completeness::Complete).await;
+                return Ok(hits);
+            }
             let (body, path) =
                 request_artwork(client, provider, kind, query, api_key, region, limit).await?;
             let list = if provider == "netease" {
                 netease_list(&body, kind)?
             } else {
-                body.pointer(path)
-                    .and_then(Value::as_array)
-                    .ok_or("封面检索未返回预期的专辑或艺术家列表")?
+                match body.pointer(path) {
+                    Some(Value::Array(rows)) => rows.as_slice(),
+                    Some(row @ Value::Object(_)) if provider == "lastfm" => {
+                        std::slice::from_ref(row)
+                    }
+                    _ => return Err("封面检索未返回预期的专辑或艺术家列表".into()),
+                }
             };
             let hits = list
                 .iter()
@@ -222,18 +236,7 @@ async fn request_artwork(
             .await?;
             (body, "/result")
         }
-        "qq" => {
-            let body=qq_request(client,json!({"req_0":{"method":"DoSearchForQQMusicDesktop","module":"music.search.SearchCgiService",
-                    "param":{"search_type":if artist{1}else{2},"query":query,"page_num":1,"num_per_page":limit}}})).await?;
-            (
-                body,
-                if artist {
-                    "/req_0/data/body/singer/list"
-                } else {
-                    "/req_0/data/body/album/list"
-                },
-            )
-        }
+        "kuwo" => legacy_sources::kuwo::request_artwork(client, kind, query, limit).await?,
         "lastfm" => {
             let body = legacy_sources::lastfm_json(
                 client,
@@ -323,12 +326,14 @@ pub async fn search_artwork(
             .await
         }
     };
-    let (it, mb, ne, qq, lf) = tokio::join!(
+    let (it, mb, ne, qq, lf, kw, kg) = tokio::join!(
         run("itunes"),
         run("musicbrainz"),
         run("netease"),
         run("qq"),
-        run("lastfm")
+        run("lastfm"),
+        run("kuwo"),
+        run("kugou")
     );
     for (provider, result) in [
         ("itunes", it),
@@ -336,6 +341,8 @@ pub async fn search_artwork(
         ("netease", ne),
         ("qq", qq),
         ("lastfm", lf),
+        ("kuwo", kw),
+        ("kugou", kg),
     ] {
         match result {
             Ok(mut rows) if !rows.is_empty() => {
@@ -348,10 +355,15 @@ pub async fn search_artwork(
                 modes.insert(provider.to_owned(), mode.to_owned());
                 response.results.append(&mut rows);
             }
-            Err(message) => response.errors.push(ProviderError {
-                provider: provider.into(),
-                message,
-            }),
+            Err(message) => {
+                // Do not retry a failed direct query as a song search.
+                // Song fallback remains available for unsupported or empty lists.
+                wanted.remove(provider);
+                response.errors.push(ProviderError {
+                    provider: provider.into(),
+                    message,
+                });
+            }
             _ => (),
         }
     }
@@ -369,6 +381,12 @@ pub async fn search_artwork(
             );
         }
         let mut songs = search_with_limits(q, &fallback, api_key, region, limits).await;
+        if let Err(message) = netease::fill_netease_covers(&client, &mut songs.results).await {
+            response.errors.push(ProviderError {
+                provider: "netease".into(),
+                message,
+            });
+        }
         response.results.append(&mut songs.results);
         response.errors.append(&mut songs.errors);
     }
@@ -380,6 +398,27 @@ pub async fn search_artwork(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn missing_lastfm_key_does_not_trigger_a_second_lookup() {
+        let closed = create_network_limit(1);
+        closed.close();
+        let (reply, modes) = network_scope(
+            closed,
+            search_artwork(
+                "sample",
+                "album",
+                &["lastfm".into()],
+                None,
+                None,
+                &SearchLimits::default(),
+            ),
+        )
+        .await;
+        assert_eq!(reply.errors.len(), 1);
+        assert!(reply.errors[0].message.contains("API key"));
+        assert!(reply.results.is_empty() && modes.is_empty());
+    }
+
     #[test]
     fn musicbrainz_omits_releases_known_to_have_no_front_art() {
         let mut item = json!({"id":"01ab23cd-1234-4567-8090-badcafe01234",
@@ -387,6 +426,82 @@ mod tests {
         assert!(parse_item("musicbrainz", "album", &item).is_none());
         item["cover-art-archive"]["front"] = json!(true);
         assert!(parse_item("musicbrainz", "album", &item).is_some());
+    }
+
+    #[test]
+    fn kuwo_direct_results_validate_ids_and_separate_albums_from_portraits() {
+        let album = json!({"albumid":"42","artist":"Artist","name":"Album","pub":"2001-01-02",
+            "hts_img":"https://img2.kuwo.cn/star/albumcover/240/11/22/33.jpg"});
+        let artist = json!({"ARTISTID":45,"ARTIST":"Artist",
+            "hts_PICPATH":"https://img2.kuwo.cn/star/starheads/240/11/22/33.png"});
+        let release = parse_item("kuwo", "album", &album).unwrap();
+        assert_eq!(release.id, "artwork:album:42");
+        assert_eq!(release.title, "Album");
+        assert_eq!(release.year.as_deref(), Some("2001"));
+        assert_eq!(release.artists, ["Artist"]);
+        let portrait = parse_item("kuwo", "artist", &artist).unwrap();
+        assert_eq!(portrait.id, "artwork:artist:45");
+        assert_eq!(portrait.title, "Artist");
+        assert_eq!(portrait.artists, ["Artist"]);
+        assert!(portrait.album.is_empty());
+        assert!(parse_item("kuwo", "artist", &album).is_none());
+        assert!(parse_item("kuwo", "album", &artist).is_none());
+        for (key, value) in [
+            ("albumid", "0"),
+            ("albumid", "not-an-id"),
+            ("name", "  "),
+            ("hts_img", "https://img2.kuwo.cn/star/starheads/120/1.png"),
+            (
+                "hts_img",
+                "https://img2.kuwo.cn.invalid/star/albumcover/a.jpg",
+            ),
+            (
+                "hts_img",
+                "https://example.mzstatic.com/star/albumcover/a.jpg",
+            ),
+        ] {
+            let mut invalid = album.clone();
+            invalid[key] = json!(value);
+            assert!(parse_item("kuwo", "album", &invalid).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn kuwo_dispatch_uses_direct_album_and_artist_lists() {
+        let query = "fixture-kuwo-direct-art";
+        let closed = create_network_limit(1);
+        closed.close();
+        for kind in ["album", "artist"] {
+            let entry = SearchResult {
+                provider: "kuwo".into(),
+                id: format!("artwork:{kind}:42"),
+                title: "Sample".into(),
+                ..Default::default()
+            };
+            let key = response_cache::Key::search(
+                &format!("artwork:{kind}:kuwo"),
+                query,
+                None,
+                None,
+                DEFAULT_SEARCH_LIMIT,
+            );
+            response_cache::put(key, vec![entry.clone()], Completeness::Complete).await;
+            let (result, modes) = network_scope(
+                closed.clone(),
+                search_artwork(
+                    query,
+                    kind,
+                    &["酷我".into()],
+                    None,
+                    None,
+                    &SearchLimits::default(),
+                ),
+            )
+            .await;
+            assert!(result.errors.is_empty());
+            assert_eq!(modes["kuwo"], kind);
+            assert_eq!(result.results, [entry]);
+        }
     }
 
     #[test]

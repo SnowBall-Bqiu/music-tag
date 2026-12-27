@@ -30,15 +30,23 @@ public sealed partial class MainViewModel
     public string UpdateUrl { get; private set; } = "";
     public string UpdateMessage { get; private set; } = "";
 
-    public async Task CheckUpdateAsync() => await RunAsync("正在检查发布版本…", async () =>
+    public async Task CheckUpdateAsync()
     {
-        var result = await _core.ExecuteAsync<System.Text.Json.JsonElement>("check_update");
-        UpdateUrl = result.TryGetProperty("url", out var url) ? url.GetString() ?? "" : "";
-        UpdateMessage = result.TryGetProperty("message", out var message) ? L10n.Message(message.GetString() ?? "") : "";
-        if (result.TryGetProperty("latest_version", out var latest) && latest.ValueKind == System.Text.Json.JsonValueKind.String)
-            UpdateMessage += "\n" + latest.GetString();
-        Status = UpdateMessage;
-    });
+        UpdateUrl = UpdateMessage = "";
+        await RunAsync("正在检查发布版本…", async () =>
+        {
+            var result = await _core.ExecuteAsync<System.Text.Json.JsonElement>("check_update");
+            var message = result.TryGetProperty("message", out var text) ? L10n.Message(text.GetString() ?? "") : "";
+            if (result.TryGetProperty("latest_version", out var latest) && latest.ValueKind == System.Text.Json.JsonValueKind.String)
+                message += "\n" + latest.GetString();
+            if (result.TryGetProperty("source", out var source) && source.GetString() == "github_releases_latest")
+                message += "\n" + L10n.T("版本号来自 GitHub 官方发行页。");
+            var link = result.TryGetProperty("url", out var url) ? url.GetString() ?? "" : "";
+            UpdateMessage = message;
+            UpdateUrl = link;
+            Status = message;
+        });
+    }
 
     public void RefreshLanguage()
     {

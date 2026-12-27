@@ -609,26 +609,23 @@ async fn compose_inner(
             else {
                 continue;
             };
-            match crate::cancellable(cancelled, music_tag_providers::download_cover(url)).await? {
-                Ok(bytes) => match crate::covers::picture(bytes)
-                    .and_then(|picture| crate::covers::prepare_for_write(root, &picture))
-                {
-                    Ok(picture) => {
-                        output.pictures = Some(vec![picture]);
-                        output.cover_url = Some(url.to_owned());
-                        output
-                            .field_sources
-                            .insert("COVER".into(), FieldSource::from(&*song));
-                        break;
-                    }
-                    Err(error) => output.warnings.push(format!(
-                        "{provider} 封面未采用，尝试后续来源：{}",
-                        error.message
-                    )),
-                },
-                Err(error) => output
+            let downloaded = crate::cancellable(cancelled, crate::covers::download(url)).await?;
+            match downloaded.and_then(|picture| crate::covers::prepare_for_write(root, &picture)) {
+                Ok(picture) => {
+                    output.pictures = Some(vec![picture]);
+                    output.cover_url = Some(url.to_owned());
+                    output
+                        .field_sources
+                        .insert("COVER".into(), FieldSource::from(&*song));
+                    break;
+                }
+                Err(error) if error.code == "download" => output
                     .warnings
                     .push(format!("{provider} 封面下载失败，尝试后续来源：{error}")),
+                Err(error) => output.warnings.push(format!(
+                    "{provider} 封面未采用，尝试后续来源：{}",
+                    error.message
+                )),
             }
         }
     }
