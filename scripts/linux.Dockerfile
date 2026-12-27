@@ -28,7 +28,7 @@ RUN cmake -S /bridge -B bridge-build -DCMAKE_BUILD_TYPE=Release \
 FROM rust:1.96-bookworm AS source
 ARG JOBS=8
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock COPYRIGHT.md COPYRIGHT.en.md ./
 COPY crates crates
 
 FROM source AS cli

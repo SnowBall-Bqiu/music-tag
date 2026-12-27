@@ -8,14 +8,17 @@ Riffden 优先在本机处理音乐。扫描本地文件、读写标签、编辑
 
 ### 如何选择和更改
 
-首次使用 Windows 桌面或交互式终端时，请阅读提示并作出选择。使用同一数据目录的桌面和命令行共用这项设置。
+首次使用时，Riffden 会自动展示版权声明全文。**保存选择后，下次使用同一数据目录时不再提醒。** 桌面和命令行共用这项设置。程序只保存最终选择，不记录滚动行为。
+
+- **Windows 桌面**会以当前界面语言展示全文。请向下滚动至声明末尾，届时才能点击“仅使用本地功能”或“确认并继续”。你可以随时退出。
+- **交互式终端**会按系统语言分屏展示全文。按回车查看下一页，输入 `q` 退出。只有到达末页才能输入下表中的选项。在末页直接按回车会取消本次操作。
 
 | 选择 | 交互式终端输入 | 效果 |
 | --- | --- | --- |
 | 仅使用本地功能 | `l`、`local` 或 `本地` | 阻止 Riffden 的在线检索、资料和图片请求，以及 GitHub 更新检查。 |
 | 确认并继续 | `y`、`yes` 或 `确认` | 允许使用在线功能。查询内容取决于执行的操作、选择的来源和设置。 |
 
-在终端提示中输入 `v` 可以查看中英文版权声明，然后继续选择。直接回车或输入其他未识别的内容会退出本次操作。桌面可随时在“关于与隐私”更改选择，并通过“查看版权声明”了解内容权利。
+你可以随时在桌面的“关于与隐私”中更改选择，或点击“查看版权声明”重新阅读。
 
 命令行可用 `settings set --input` 提交 JSON。`MusicTag.settings.json` 中的 `network_choice` 可取 `local`（仅本地）、`online`（允许联网）或 `ask`（下次交互使用时询问）。要改为仅本地，可向 `settings set --input -` 的标准输入传入以下内容。
 
@@ -72,14 +75,17 @@ Riffden processes music locally first. You can scan local files, read and write 
 
 ### Choosing and changing network access
 
-Read the notice on first use of the Windows desktop app or an interactive terminal. The desktop app and command line share this preference when they use the same data directory.
+Riffden automatically displays the full copyright notice on first use. **Once you save a choice, you won't be prompted again when using the same data directory.** The desktop app and command line share this preference. Riffden saves only your final choice and does not record your scrolling activity.
+
+- **Windows desktop** displays the full notice in the current interface language. Scroll to the end to enable “Use local features only” and “Confirm and continue”. You can exit at any time.
+- **Interactive terminals** display the full notice one screen at a time in the system language. Press Enter to advance or type `q` to quit. The options below are available only on the final screen. Pressing Enter there without a selection cancels the operation.
 
 | Choice | Interactive terminal input | Effect |
 | --- | --- | --- |
 | Use local features only | `l`, `local` or `本地` | Blocks Riffden's online searches, metadata, lyrics and image requests, and GitHub update checks. |
 | Confirm and continue | `y`, `yes` or `确认` | Allows online features. Requests depend on the operation, selected sources and settings. |
 
-Enter `v` at the terminal prompt to read both copyright notices and return to the choice. Pressing Enter with no input or entering an unrecognized response exits the operation. On the desktop, change the choice under “About and privacy” and select “View copyright notice” to review content rights.
+On the desktop, you can open “About and privacy” at any time to change your choice or select “View copyright notice” to read the notice again.
 
 The CLI accepts JSON through `settings set --input`. The `network_choice` field in `MusicTag.settings.json` accepts `local` for local features only, `online` to allow network access, or `ask` to prompt on the next interactive use. For local features only, send the following JSON to the standard input of `settings set --input -`.
 

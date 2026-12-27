@@ -58,15 +58,17 @@ sha256sum -c MusicTag-Linux-x64.tar.gz.sha256 &&
 
 ## First use and privacy
 
-In the current source tree, the desktop app and interactive CLI share one initial choice per data directory. You can first read the [copyright notice](COPYRIGHT.en.md) and [privacy and network use statement](PRIVACY.md).
+On first use, Riffden displays the full [copyright notice](COPYRIGHT.en.md) automatically in the current language. **Once you save your choice, Riffden won’t ask again on subsequent launches.** The desktop app and interactive CLI share that choice in the same data directory. See [Privacy and network use](PRIVACY.md) for details about requests and local data.
 
-| Desktop button | Terminal input | Effect |
+- **Windows desktop** — Scroll to the end of the notice to enable **Use local features only** and **Confirm and continue**. You can exit or close the window at any time. If you leave without choosing, the notice appears again next time.
+- **Interactive terminal** — The notice appears one page at a time. Press Enter to advance or type `q` to quit. The choices below become available on the last page. On that page, pressing Enter without a response or entering any other value exits the operation. Help and `schema` need no confirmation.
+
+| Desktop button | Input on the last page | Effect |
 | --- | --- | --- |
-| View copyright notice | `v` | Read the bilingual notice and return to the choice |
 | Use local features only | `l`, `local` or `本地` | Organize local files while blocking online lookups, artwork requests and update checks |
 | Confirm and continue | `y`, `yes` or `确认` | Allow online features, including GitHub checks if startup update checks are enabled |
 
-At the first terminal prompt, pressing Enter without a response or entering an unrecognized value exits the operation. Help and `schema` need no confirmation. Change your choice later under **About and privacy**. On either platform, save the following as `settings.json` and run `music-tag-cli settings set --input settings.json` from the program directory with the appropriate `.\` or `./` prefix. Set `network_choice` to `local` for local features only, `online` to allow network access or `ask` to prompt again.
+Under **About and privacy**, you can select **View copyright notice** to read it again or change your network choice. On either platform, save the following as `settings.json` and run `music-tag-cli settings set --input settings.json` from the program directory with the appropriate `.\` or `./` prefix. Set `network_choice` to `local` for local features only, `online` to allow network access or `ask` to prompt again.
 
 ```json
 {"settings":{"network_choice":"local"}}

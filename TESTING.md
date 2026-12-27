@@ -40,7 +40,7 @@ python docs/riffden-audit-repro.py $cli --strict --during-write --fixtures $tak 
 
 - 每次发布使用新的空目录。`-Offline` 的原生依赖需要已校验的源码归档，Rust 单元测试会使用本机回环 HTTP 服务器。真实本地四首 FLAC 的回归可加 `-TestFilesDirectory`，只对测试副本写入。仓库、容器及压缩包不含私人素材。
 - Windows Release 构建会对 Rust 依赖路径、账户目录和项目目录做路径重映射。打包阶段对应用自身的可执行文件和动态库检查 UTF-8、UTF-16 两种编码的本机目录。`test-package-guards.ps1` 覆盖 11 类个人文件、6 例二进制路径、许可证及第三方内容声明缺失或被改动，以及已有目录或归档保护。调试配置保留源码定位信息，仅供开发使用。
-- `./scripts/test-cli-desktop.ps1 -PackageDirectory $package -NoticeOnly` 用临时副本检查首次提示、查看版权声明、关闭、仅本地和确认使用。完整桌面回归还会核对重启不再提示。Linux 可执行 `python3 scripts/test-terminal-notice.py <cli>`，用伪终端测试首次选择、取消、切换、本地限制和管道输入。
+- `./scripts/test-cli-desktop.ps1 -PackageDirectory $package -NoticeOnly` 用临时副本检查版权声明直接展示、开头与中途禁用两个选项、滚到底才解锁、滚动不写入选择、退出与关闭不建立数据、仅本地模式拦截更新，以及两种选择保存后重启不再提示。Linux 可执行 `python3 scripts/test-terminal-notice.py <cli>`，用伪终端逐行核对中英文声明、提前输入无效、末页选择、取消、重启、切换、本地限制和管道输入。
 - `test-protection.py` 需要允许在临时目录创建硬链接和本机互斥锁。在 Windows 上，若临时目录和工作目录位于不同 NTFS 卷，会额外核对真实跨卷移动及两份文件的备用数据流。Linux 在 `/dev/shm` 可用时验证跨文件系统的用户扩展属性。
 - 桌面脚本只操作自己创建的副本，需要交互式 Windows 会话。`-Extended` 会启动并重开测试软件，在测试窗口执行键盘与控件操作，导入一万首临时静音文件。`-Explorer` 会在资源管理器打开临时目录并选中测试文件。另加 `-Recycle` 会将一个本次新建的 WAV 移入系统回收站，按随机文件名、原始目录和大小确认后还原，要求回收站可用。它不会清空回收站。
 - 完整桌面验收运行 `./scripts/test-cli-desktop.ps1 -PackageDirectory $package -Extended -Explorer -Recycle -Platform`。其中 `-Platform` 检查托盘退出与草稿保护、设置落盘、全选与半选、三种窗口尺寸、实际显示器切换、默认图片查看器的四色图和五种格式的静音定位。它使用 Windows 系统媒体组件、桌面自动化和已配置的本地 PNG 查看器。视当前设备和解码器而定，运行前请完成系统应用的首次使用设置。测试不会修改系统音量、分辨率或缩放设置。

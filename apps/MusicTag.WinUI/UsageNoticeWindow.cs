@@ -21,55 +21,78 @@ internal sealed partial class UsageNoticeWindow : Window
         Title = Brand.Name + " · " + L10n.T("使用前请确认");
         SystemBackdrop = new MicaBackdrop();
         Brand.ApplyWindowIcon(AppWindow);
-        var root = new Grid { Padding = new Thickness(28, 22, 28, 22), RowSpacing = 18 };
+        var root = new Grid { Padding = new Thickness(24, 16, 24, 18), RowSpacing = 12 };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var body = new StackPanel { Spacing = 12, Margin = new Thickness(0, 0, 12, 0) };
-        var heading = Paragraph("音乐与第三方内容", 22);
-        heading.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-        body.Children.Add(heading);
-        body.Children.Add(Paragraph("Riffden 是独立工具，与各音乐平台没有官方隶属或合作关系。"));
-        body.Children.Add(Paragraph("音乐、歌词、译文与封面归各自权利人所有。软件的 AGPL-3.0-only 许可不涵盖这些内容。请确认你有权使用相关内容，并遵守来源平台的条款。"));
-        body.Children.Add(Paragraph("在线查询会向所选服务发送搜索词、作品标识或图片请求。"));
-        var contact = Paragraph("版权投诉与联系  report@bqiu.net");
+
+        var page = new StackPanel { Spacing = 10, Margin = new Thickness(0, 0, 18, 4) };
+        bool loaded = LegalDocuments.RenderCopyright(page);
+        var scroll = new ScrollViewer
+        {
+            Content = page, IsTabStop = true,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Visible
+        };
+        AutomationProperties.SetAutomationId(scroll, "UsageNoticeScroll");
+        AutomationProperties.SetName(scroll, L10n.T("版权声明"));
+        root.Children.Add(scroll);
+
+        var footer = new StackPanel { Spacing = 7 };
+        Grid.SetRow(footer, 1);
+        root.Children.Add(footer);
+        var progress = new ProgressBar { Maximum = 100, Height = 4 };
+        AutomationProperties.SetName(progress, L10n.T("阅读进度"));
+        footer.Children.Add(progress);
+        var hint = Paragraph("请向下滚动至声明末尾，再选择使用方式。");
+        hint.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        AutomationProperties.SetAutomationId(hint, "UsageNoticeHint");
+        AutomationProperties.SetLiveSetting(hint, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        footer.Children.Add(hint);
+        footer.Children.Add(Paragraph("在线查询会向所选服务发送搜索词、作品标识或图片请求。", 13));
+        footer.Children.Add(Paragraph("仅本地模式会阻止在线资料、封面和更新请求。可在“关于与隐私”中更改选择。", 13));
+        var contact = Paragraph("版权投诉与联系  report@bqiu.net", 13);
         contact.IsTextSelectionEnabled = true;
         AutomationProperties.SetAutomationId(contact, "UsageNoticeContact");
-        body.Children.Add(contact);
-        body.Children.Add(Paragraph("仅本地模式会阻止在线资料、封面和更新请求。可在“关于与隐私”中更改选择。", 13));
-        var rights = new HyperlinkButton { Content = L10n.T("查看版权声明"), Padding = new Thickness(0, 4, 0, 4) };
-        AutomationProperties.SetAutomationId(rights, "UsageNoticeCopyright");
-        rights.Click += (_, _) => LegalDocuments.ShowCopyright();
-        body.Children.Add(rights);
+        footer.Children.Add(contact);
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        body.Children.Add(error);
-        root.Children.Add(new ScrollViewer {
-            Content = body,
-            HorizontalScrollMode = ScrollMode.Disabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-        });
+        footer.Children.Add(error);
 
-        var cancel = new Button { Content = L10n.T("退出"), MinWidth = 74 };
-        var local = new Button { Content = L10n.T("仅使用本地功能"), MinWidth = 124 };
-        AutomationProperties.SetAutomationId(local, "UsageNoticeLocal");
+        var cancel = new Button { Content = L10n.T("退出"), MinWidth = 72 };
+        var local = new Button { Content = L10n.T("仅使用本地功能"), MinWidth = 124, IsEnabled = false };
         var confirm = new Button {
-            Content = L10n.T("确认并继续"), MinWidth = 132,
+            Content = L10n.T("确认并继续"), MinWidth = 132, IsEnabled = false,
             Style = (Style)Application.Current.Resources["AccentButtonStyle"]
         };
         AutomationProperties.SetAutomationId(cancel, "UsageNoticeExit");
+        AutomationProperties.SetAutomationId(local, "UsageNoticeLocal");
         AutomationProperties.SetAutomationId(confirm, "UsageNoticeConfirm");
         var actions = new StackPanel {
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 10, Children = { cancel, local, confirm }
+            Spacing = 10, Margin = new Thickness(0, 5, 0, 0), Children = { cancel, local, confirm }
         };
-        Grid.SetRow(actions, 1);
-        root.Children.Add(actions);
+        footer.Children.Add(actions);
+        bool reachedEnd = false;
+        scroll.ViewChanged += (_, e) =>
+        {
+            // The initial zero-size layout and an in-progress scroll are not consent.
+            double extent = scroll.ScrollableHeight;
+            if (!loaded || _finished || reachedEnd || extent <= 0 || scroll.ViewportHeight <= 0) return;
+            progress.Value = Math.Clamp(100 * scroll.VerticalOffset / extent, 0, 100);
+            if (e.IsIntermediate || scroll.VerticalOffset <= 0 || scroll.VerticalOffset + 0.5 < extent) return;
+            reachedEnd = true;
+            progress.Value = 100;
+            hint.Text = L10n.T("已到声明末尾。保存选择后，下次不再提醒。");
+            local.IsEnabled = confirm.IsEnabled = true;
+        };
+
         cancel.Click += (_, _) => Close();
         confirm.Click += async (_, _) => await ChooseAsync("online");
         local.Click += async (_, _) => await ChooseAsync("local");
 
         async Task ChooseAsync(string mode)
         {
-            if (_finished || !confirm.IsEnabled) return;
+            if (_finished || !reachedEnd || !confirm.IsEnabled || !local.IsEnabled) return;
             cancel.IsEnabled = local.IsEnabled = confirm.IsEnabled = false;
             try
             {
@@ -90,6 +113,7 @@ internal sealed partial class UsageNoticeWindow : Window
             }
             if (_finished) return;
             _finished = true;
+            LegalDocuments.Close();
             startSession();
             Close();
         }
@@ -100,10 +124,10 @@ internal sealed partial class UsageNoticeWindow : Window
             e.Handled = true;
             Close();
         };
-        root.Loaded += (_, _) => cancel.Focus(FocusState.Programmatic);
+        root.Loaded += (_, _) => scroll.Focus(FocusState.Programmatic);
         Content = root;
 
-        LegalDocuments.Place(this, 600, 522);
+        LegalDocuments.Place(this, 740, 760);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.IsMaximizable = false;

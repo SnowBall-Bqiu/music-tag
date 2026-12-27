@@ -1,4 +1,8 @@
 {
+  "版权声明": "Copyright notice",
+  "阅读进度": "Reading progress",
+  "请向下滚动至声明末尾，再选择使用方式。": "Scroll to the end of the notice to choose how you want to use Riffden.",
+  "已到声明末尾。保存选择后，下次不再提醒。": "End of notice. Once you save a choice, you won’t be asked again.",
   "未提供资料页": "No source page",
   "未提供来源": "Source unavailable",
   "本地文件": "Local file",
@@ -44,9 +48,6 @@
   "保存选择": "Save choice",
   "仅本地模式会阻止在线资料、封面和更新请求。可在“关于与隐私”中更改选择。": "Local mode blocks online lookups, artwork downloads and update requests. You can change your choice in About and privacy.",
   "使用前请确认": "Before you start",
-  "音乐与第三方内容": "Music and third-party content",
-  "Riffden 是独立工具，与各音乐平台没有官方隶属或合作关系。": "Riffden is independent and has no official affiliation or partnership with music platforms.",
-  "音乐、歌词、译文与封面归各自权利人所有。软件的 AGPL-3.0-only 许可不涵盖这些内容。请确认你有权使用相关内容，并遵守来源平台的条款。": "Music, lyrics, translations and artwork belong to their rights holders. The AGPL-3.0-only license covers the software. Please confirm you have permission to use the content and will follow the source’s terms.",
   "在线查询会向所选服务发送搜索词、作品标识或图片请求。": "Online queries send search terms, item IDs or image requests to the selected services.",
   "版权投诉与联系  report@bqiu.net": "Copyright reports and contact  report@bqiu.net",
   "确认并继续": "Confirm and continue",

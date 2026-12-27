@@ -229,62 +229,81 @@ fn confirm_terminal(root: &std::path::Path) -> bool {
         }
     }
     let mut err = io::stderr().lock();
-    let note = concat!(
-        "Riffden 与各音乐平台无官方隶属或合作关系。音乐、歌词、译文与封面归各自权利人所有。\n",
-        "请仅处理你有权使用的内容，遵守平台条款。在线查询会发送搜索词、作品标识或图片请求。可选仅本地，禁用资料及更新请求。\n",
-        "Riffden is independent of music platforms. Use only authorized music, lyrics, translations and artwork. ",
-        "Online queries send terms, IDs or image requests to selected services. Local mode blocks online lookups and update checks.\n",
-        "版权投诉与联系 / Copyright reports: report@bqiu.net · COPYRIGHT.md · COPYRIGHT.en.md · PRIVACY.md\n",
-        "首次选择会保存到当前数据目录。 / This choice is saved in this data directory.\n",
-    );
-    if err.write_all(note.as_bytes()).is_err() {
+    let Some(choice) = read_terminal_notice(&mut io::stdin().lock(), &mut err)
+        .ok()
+        .flatten()
+    else {
         return false;
+    };
+    match music_tag_core::save_network_choice(root, choice) {
+        Ok(()) => true,
+        Err(error) => {
+            let _ = writeln!(err, "{error}");
+            false
+        }
     }
-    loop {
-        let prompt = "确认并继续 / Continue [y] · 仅本地 / Local [l] · 声明 / Notice [v] · 退出 / Exit [Enter] ";
-        if err
-            .write_all(prompt.as_bytes())
-            .and_then(|()| err.flush())
-            .is_err()
+}
+
+fn chinese_terminal() -> bool {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(locale) = std::env::var(key)
+            && !locale.is_empty()
         {
-            return false;
+            return locale.to_ascii_lowercase().starts_with("zh");
         }
-        let mut reply = String::new();
-        if io::stdin().read_line(&mut reply).is_err() {
-            return false;
-        }
-        if reply.trim().eq_ignore_ascii_case("v") {
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(folder) = exe.parent()
-            {
-                for file in ["COPYRIGHT.md", "COPYRIGHT.en.md"] {
-                    match std::fs::read_to_string(folder.join(file)) {
-                        Ok(text) => {
-                            let safe: String = text
-                                .chars()
-                                .filter(|c| *c == '\n' || !c.is_control())
-                                .collect();
-                            let _ = writeln!(err, "{safe}");
-                        }
-                        Err(_) => {
-                            let _ = writeln!(err, "Cannot open {file}");
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        let Some(choice) = terminal_choice(&reply) else {
-            return false;
-        };
-        return match music_tag_core::save_network_choice(root, choice) {
-            Ok(()) => true,
-            Err(error) => {
-                let _ = writeln!(err, "{error}");
-                false
-            }
-        };
     }
+    #[cfg(windows)]
+    {
+        // SAFETY: This read-only query takes no arguments and returns a LANGID.
+        let language = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+        language & 0x03ff == 0x04
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn read_terminal_notice(
+    input: &mut impl std::io::BufRead,
+    output: &mut impl std::io::Write,
+) -> std::io::Result<Option<&'static str>> {
+    // Use the same documents as the desktop prompt and the release packages.
+    let notice = if chinese_terminal() {
+        include_str!("../../../../COPYRIGHT.md")
+    } else {
+        include_str!("../../../../COPYRIGHT.en.md")
+    };
+    let mut reply = String::new();
+    let mut rows = 0;
+    for line in notice.lines() {
+        // Keep paragraphs together, reserving space for the prompt on an 80x24 terminal.
+        let width: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+        let height = width.div_ceil(72).max(1);
+        if rows > 0 && rows + height > 16 {
+            write!(output, "\n退出 / Quit [q] · 下一页 / Next [Enter] ")?;
+            output.flush()?;
+            reply.clear();
+            if input.read_line(&mut reply)? == 0 || !reply.trim().is_empty() {
+                return Ok(None);
+            }
+            rows = 0;
+        }
+        writeln!(output, "{line}")?;
+        rows += height;
+    }
+    writeln!(
+        output,
+        "在线查询会发送搜索词、作品标识或图片请求。仅本地模式会阻止在线资料、封面和更新请求。\n\
+         Online queries send search terms, IDs or image requests. Local mode blocks lookups, downloads and update checks.\n\
+         保存选择后不再提醒。 / Your choice is saved in this data directory and you won't be prompted again."
+    )?;
+    write!(
+        output,
+        "确认并继续 / Continue [y] · 仅本地 / Local [l] · 退出 / Exit [Enter] "
+    )?;
+    output.flush()?;
+    reply.clear();
+    input.read_line(&mut reply)?;
+    Ok(terminal_choice(&reply))
 }
 
 fn terminal_choice(reply: &str) -> Option<&'static str> {
@@ -377,7 +396,7 @@ pub(super) fn run() -> i32 {
 
 #[cfg(test)]
 mod notice_tests {
-    use super::{Parsed, catalog, terminal_choice};
+    use super::{Parsed, catalog, read_terminal_notice, terminal_choice};
 
     #[test]
     fn require_an_explicit_terminal_confirmation() {
@@ -389,6 +408,40 @@ mod notice_tests {
         }
         for input in ["", "\n", "N", "同意吗", "yes please", "{\"accepted\":true}"] {
             assert_eq!(terminal_choice(input), None);
+        }
+    }
+
+    #[test]
+    fn notice_rejects_early_choices_and_requires_all_pages() {
+        for early in ["", "q\n", "y\n", "l\n", "\n\ny\n"] {
+            let mut output = Vec::new();
+            assert_eq!(
+                read_terminal_notice(&mut early.as_bytes(), &mut output).unwrap(),
+                None
+            );
+            let text = String::from_utf8(output).unwrap();
+            assert!(text.contains("Next [Enter]"));
+            assert!(!text.contains("Continue [y]"));
+        }
+        let mut pages = Vec::new();
+        let replies = "\n".repeat(64);
+        assert_eq!(
+            read_terminal_notice(&mut replies.as_bytes(), &mut pages).unwrap(),
+            None
+        );
+        let text = String::from_utf8(pages).unwrap();
+        let count = text.matches("Next [Enter]").count();
+        assert!(count > 2);
+        let tail = text.rfind("API").unwrap();
+        assert!(tail < text.find("Continue [y]").unwrap());
+        for (response, expected) in [("y", "online"), ("l", "local")] {
+            let replies = format!("{}{response}\n", "\n".repeat(count));
+            let mut output = Vec::new();
+            assert_eq!(
+                read_terminal_notice(&mut replies.as_bytes(), &mut output).unwrap(),
+                Some(expected)
+            );
+            assert_eq!(String::from_utf8(output).unwrap(), text);
         }
     }
 

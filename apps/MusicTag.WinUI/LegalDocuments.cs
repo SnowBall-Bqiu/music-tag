@@ -68,32 +68,7 @@ internal static class LegalDocuments
                 string text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, item.File));
                 if (item.File.EndsWith(".md", StringComparison.Ordinal))
                 {
-                    foreach (string line in text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        if (line.StartsWith('|') && line.All(c => c is '|' or '-' or ':' or ' ')) continue;
-                        bool heading = line.StartsWith('#');
-                        var row = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
-                            FontSize = heading ? 19 : 15 };
-                        if (heading) row.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-                        string content = line.TrimStart('#', ' ').Replace("**", "").Replace("`", "");
-                        // Only the plain text is rendered. Embedded HTML and file links are never executed.
-                        int start = 0;
-                        foreach (Match link in Regex.Matches(content, @"\[([^\]]+)\]\(([^()\s]+)\)"))
-                        {
-                            row.Inlines.Add(new Run { Text = content[start..link.Index] });
-                            string target = link.Groups[2].Value;
-                            if (Uri.TryCreate(target, UriKind.Absolute, out var uri) &&
-                                ((uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0) ||
-                                 target == "mailto:report@bqiu.net"))
-                            {
-                                row.Inlines.Add(new Hyperlink { NavigateUri = uri, Inlines = { new Run { Text = link.Groups[1].Value } } });
-                            }
-                            else row.Inlines.Add(new Run { Text = link.Groups[1].Value });
-                            start = link.Index + link.Length;
-                        }
-                        row.Inlines.Add(new Run { Text = content[start..] });
-                        page.Children.Add(row);
-                    }
+                    RenderMarkdown(page, text);
                 }
                 else page.Children.Add(new TextBlock { Text = text, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
             }
@@ -116,6 +91,69 @@ internal static class LegalDocuments
         _reader = window;
         window.Activate();
         previous?.Close();
+    }
+
+    internal static bool RenderCopyright(StackPanel page)
+    {
+        // Render the same documents we distribute, even in a fresh developer build.
+        string file = L10n.Language == "en-US" ? "COPYRIGHT.en.md" : "COPYRIGHT.md";
+        using var source = typeof(LegalDocuments).Assembly.GetManifestResourceStream("Riffden." + file);
+        if (source != null)
+        {
+            using var reader = new StreamReader(source);
+            RenderMarkdown(page, reader.ReadToEnd());
+            if (page.Children.Count > 1)
+            {
+                AutomationProperties.SetAutomationId(page.Children[0], "UsageNoticeFirstLine");
+                AutomationProperties.SetAutomationId(page.Children[page.Children.Count - 1], "UsageNoticeLastLine");
+                return true;
+            }
+        }
+        page.Children.Add(new TextBlock { Text = L10n.F("无法读取 {0}，请重新完整解压程序包。", file), TextWrapping = TextWrapping.Wrap });
+        return false;
+    }
+
+    private static void RenderMarkdown(StackPanel page, string text)
+    {
+        foreach (string line in text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (line.StartsWith('|') && line.All(c => c is '|' or '-' or ':' or ' ')) continue;
+            bool heading = line.StartsWith('#');
+            var row = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                FontSize = heading ? 19 : 15 };
+            if (heading)
+            {
+                row.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+                if (page.Children.Count == 0) row.FontSize = 22;
+                else row.Margin = new Thickness(0, 10, 0, 0);
+            }
+            string content = line.TrimStart('#', ' ').Replace("**", "").Replace("`", "");
+            if (content.StartsWith('|')) content = content.Trim('|', ' ').Replace(" | ", "  ·  ");
+            if (content.StartsWith("- ", StringComparison.Ordinal)) content = "• " + content[2..];
+            // Local navigation is limited to the bundled documents. Never execute HTML or file URIs.
+            int start = 0;
+            foreach (Match link in Regex.Matches(content, @"\[([^\]]+)\]\(([^()\s]+)\)"))
+            {
+                row.Inlines.Add(new Run { Text = content[start..link.Index] });
+                string target = link.Groups[2].Value;
+                if (Uri.TryCreate(target, UriKind.Absolute, out var uri) &&
+                    ((uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0) ||
+                     target == "mailto:report@bqiu.net"))
+                {
+                    row.Inlines.Add(new Hyperlink { NavigateUri = uri, Inlines = { new Run { Text = link.Groups[1].Value } } });
+                }
+                else if (Documents.Any(item => item.File == target))
+                {
+                    var reference = new Hyperlink { Inlines = { new Run { Text = link.Groups[1].Value } } };
+                    reference.Click += (_, _) => Show(target);
+                    row.Inlines.Add(reference);
+                }
+                else row.Inlines.Add(new Run { Text = link.Groups[1].Value });
+                start = link.Index + link.Length;
+            }
+            row.Inlines.Add(new Run { Text = content[start..] });
+            page.Children.Add(row);
+        }
     }
 
     internal static void Close() => _reader?.Close();

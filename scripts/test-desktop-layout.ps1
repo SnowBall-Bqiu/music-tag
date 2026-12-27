@@ -84,6 +84,12 @@ function Test-RiffdenDialogLayout {
             else { Invoke-RiffdenButton $caption }
             $fieldPage = $caption -in 'Online metadata','Auto match'
             if ($fieldPage) {
+                $credit = Find-RiffdenElement 'OnlineContentCredit' -ById
+                $details = Find-RiffdenElement 'OnlineCopyrightNotice' -ById -Invokable
+                if ($credit.Current.Name -notlike '*third-party services*' -or !$details.Current.IsEnabled) {
+                    throw "$caption lacks the copyright notice or its details link"
+                }
+                Write-Host "PASS third-party credit and copyright link on '$caption'"
                 Test-RiffdenFieldSelection $caption
                 Invoke-RiffdenButton 'CloseButton' -ById
                 Start-Sleep -Milliseconds 450
