@@ -1,3 +1,11 @@
+Riffden
+
+Riffden is free software under the GNU Affero General Public License,
+version 3 only (AGPL-3.0-only). It comes without warranty. See LICENSE.
+Source and build scripts: https://github.com/SnowBall-Bqiu/music-tag
+For a build identified by a Git revision, use that revision of the repository.
+The music-tag-taglib Rust crate retains its existing MIT license.
+
 Third-party components
 
 See DEPENDENCIES.txt for resolved Rust and platform-specific packages.

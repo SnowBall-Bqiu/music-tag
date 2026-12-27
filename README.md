@@ -6,6 +6,12 @@ Riffden 是由 MusicTag 重构而来的本地音乐标签与歌词整理工具�
 
 Rust 负责音频标签、在线资料、文件操作、备份、历史及设置；C# / XAML 通过 UTF-8 JSON C ABI 调用 Rust，负责原生桌面交互。
 
+## 许可证 / License
+
+Riffden 的项目代码采用 [GNU Affero 通用公共许可证第 3 版](LICENSE)（`AGPL-3.0-only`）。[music-tag-taglib](crates/music-tag-taglib/Cargo.toml) 保留原有的 MIT 许可。第三方组件及词典沿用各自的许可，详见[随包声明](scripts/THIRD-PARTY-NOTICES.txt)。
+
+Riffden is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). The `music-tag-taglib` crate retains its MIT license. Third-party components and dictionaries keep their own licenses.
+
 ## 下载 Riffden 2.0.0
 
 [中英文发布说明与校验文件](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) · [Windows x64 便携版](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64-d78dfb6.zip) · [Linux x64 CLI](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz)
@@ -41,6 +47,10 @@ Linux 使用显式文件路径，支持扫描、标签和歌词读写、匹配�
 多步流程用 `task begin` 建立任务，每次调用带上同一个 `--task ID`，结束时执行 `task end ID`。AI 可以自主处理草稿并直接提交修改。任务期间由 AI 控制相关操作，用户可点击「取消任务」阻止后续命令。原有 JSON 标准输入和 `--request` 入口仍可使用。
 
 便携包包含 [Agent Skill](skills/riffden/SKILL.md) 和[中文使用说明](skills/riffden/references/usage.md)。从源码构建后，可运行 `./scripts/test-cli-desktop.ps1`，使用隔离的临时便携目录和生成的音频检查实际桌面联动。
+
+### 更新与封面连接
+
+`music-tag-cli update check` 查询 GitHub 正式版。程序支持为启动进程单独设置 `RIFFDEN_UPDATE_PROXY`（仅更新检查）或 `RIFFDEN_CAA_PROXY`（仅 Cover Art Archive 及其归档图片），不会自动启用已停用的系统代理。配置格式和容器网络排查见[在线连接说明](scripts/linux-usage.md#更新检查与在线封面)。
 
 ## 运行环境与编辑流程
 

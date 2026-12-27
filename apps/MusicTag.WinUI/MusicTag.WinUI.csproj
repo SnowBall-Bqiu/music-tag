@@ -8,6 +8,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <ApplicationIcon>Assets/Riffden.ico</ApplicationIcon>
     <Product>Riffden</Product>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <_RiffdenCargo>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\Cargo.toml'))</_RiffdenCargo>
     <Version>$([System.Text.RegularExpressions.Regex]::Match('$(_RiffdenCargo)', '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value)</Version>
     <AssemblyVersion>$(Version).0</AssemblyVersion>

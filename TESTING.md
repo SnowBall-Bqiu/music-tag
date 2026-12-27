@@ -44,7 +44,9 @@ python docs/riffden-audit-repro.py $cli --strict --during-write --fixtures $tak 
 - 桌面脚本只操作自己创建的副本，需要交互式 Windows 会话。`-Extended` 会启动并重开测试软件，在测试窗口执行键盘与控件操作，导入一万首临时静音文件。`-Explorer` 会在资源管理器打开临时目录并选中测试文件。另加 `-Recycle` 会将一个本次新建的 WAV 移入系统回收站，按随机文件名、原始目录和大小确认后还原，要求回收站可用。它不会清空回收站。
 - 完整桌面验收运行 `./scripts/test-cli-desktop.ps1 -PackageDirectory $package -Extended -Explorer -Recycle -Platform`。其中 `-Platform` 检查托盘退出与草稿保护、设置落盘、全选与半选、三种窗口尺寸、实际显示器切换、默认图片查看器的四色图和五种格式的静音定位。它使用 Windows 系统媒体组件、桌面自动化和已配置的本地 PNG 查看器。视当前设备和解码器而定，运行前请完成系统应用的首次使用设置。测试不会修改系统音量、分辨率或缩放设置。
 - 实网单独执行 `python scripts/test-live-metadata.py $cli`。它使用内置测试关键词、空的凭据目录、公开元数据和封面，不请求音频或歌词，不上传用户文件。请按返回的每个来源状态判读结果，脚本正常退出不代表所有服务均可达。
-- 用 `python scripts/test-live-metadata.py $cli --release-check` 单独验证稳定版查询与专辑图片。要求 GitHub 返回可识别的结果，并从直接专辑候选下载图片，导出再导入后字节必须相同。只有歌曲回退候选、空响应或连接错误都会让这一步失败。独立验收分支的推送会在 GitHub 托管 Linux 环境自动执行此项。
+- 用 `python scripts/test-live-metadata.py $cli --release-check` 单独验证稳定版查询与专辑图片。要求 GitHub 返回与当前版本可比较的三段正式版标签、匹配的发行页地址与正确的版本比较结果，并从直接专辑候选下载图片，导出再导入后字节必须相同。只有歌曲回退候选、空响应或连接错误都会让这一步失败。独立验收分支的推送会在 GitHub 托管 Windows、Linux 环境自动执行此项。
+- 使用 `python scripts/test-live-metadata.py $cli --matrix --archive-sample` 逐源检查元数据、可独立获取的详情及三种封面搜索。`--archive-sample` 单独记录固定 MusicBrainz 封面的耗时、结果和校验值，不纳入任一来源可通过的专辑门槛。酷狗旧详情接口混合了播放和歌词信息，不在本测试调用范围内。
+- Windows 与 Linux 都要从解压后的程序目录检查 `LICENSE` 和随包声明。`test-portable.py` 核对 GNU AGPL 第 3 版全文，打包脚本另行核对项目中的原始文件。
 - Windows 与 Linux 共同的离线验证还包括原始复现器、设置迁移、故障恢复和命令回执。Linux 容器内以普通用户运行解包后的 CLI。详见 [.github/workflows/verification.yml](.github/workflows/verification.yml) 及[本轮记录](docs/riffden-fixes-2026-12-27.md)。
 
 ## 2026-11-08 品牌更新
