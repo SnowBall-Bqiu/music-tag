@@ -1060,10 +1060,24 @@ public sealed partial class MainWindow : Window
         checkUpdate.Click += async (_, _) =>
         {
             checkUpdate.IsEnabled = false;
-            await ViewModel.CheckUpdateAsync();
-            updateMessage.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.UpdateMessage;
-            if (Uri.TryCreate(ViewModel.UpdateUrl, UriKind.Absolute, out var uri) && uri.Scheme == "https") { release.NavigateUri = uri; release.Visibility = Visibility.Visible; }
-            checkUpdate.IsEnabled = true;
+            release.Visibility = Visibility.Collapsed;
+            release.ClearValue(HyperlinkButton.NavigateUriProperty);
+            updateMessage.Text = L10n.T("正在检查发布版本…");
+            try
+            {
+                await ViewModel.CheckUpdateAsync();
+                updateMessage.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.UpdateMessage;
+                if (!ViewModel.HasError && Uri.TryCreate(ViewModel.UpdateUrl, UriKind.Absolute, out var uri)
+                    && uri.Scheme == "https" && uri.Host == "github.com" && uri.IsDefaultPort
+                    && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+                    && (uri.AbsolutePath == "/SnowBall-Bqiu/music-tag/releases"
+                        || uri.AbsolutePath.StartsWith("/SnowBall-Bqiu/music-tag/releases/tag/", StringComparison.Ordinal)))
+                {
+                    release.NavigateUri = uri;
+                    release.Visibility = Visibility.Visible;
+                }
+            }
+            finally { checkUpdate.IsEnabled = true; }
         };
         string? migrationFolder = null, previewId = null;
         var resetMigration = new Button { Content = L10n.T("重新选择目录"), Visibility = Visibility.Collapsed };

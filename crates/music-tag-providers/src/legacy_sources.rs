@@ -5,7 +5,6 @@
 
 use super::{
     Completeness, LyricNeeds, ProviderInfo, ProviderResponse, SearchResult, decode_lyric_entities,
-    read_json,
 };
 use reqwest::{Client, Url};
 use serde_json::Value;
@@ -65,13 +64,13 @@ pub async fn search(
             "kugou" => search_kugou(client, query, limit)
                 .await
                 .map(ProviderResponse::complete),
-            "kuwo" => search_kuwo(client, query, limit)
+            "kuwo" => kuwo::search(client, query, limit)
                 .await
                 .map(ProviderResponse::complete),
             "lastfm" => search_lastfm(client, query, lastfm_api_key, limit)
                 .await
                 .map(ProviderResponse::complete),
-            "vgmdb" => search_vgmdb(client, query).await,
+            "vgmdb" => vgmdb::search(client, query, limit).await,
             _ => unreachable!(),
         }?;
         response.value.truncate(limit);
@@ -110,21 +109,9 @@ pub async fn fetch_details(
                         completeness: cached.completeness,
                     });
                 }
-                let parts = id.split(':').collect::<Vec<_>>();
-                if parts.len() != 3 || !numeric(parts[0]) {
-                    return Err("VGMdb 曲目 ID 必须包含专辑、碟号和曲目序号".into());
-                }
-                let disc = parts[1].parse::<usize>().map_err(|_| "无效的 VGMdb 碟号")?;
-                let track = parts[2].parse::<usize>().map_err(|_| "无效的 VGMdb 音轨")?;
-                if disc == 0 || track == 0 {
-                    return Err("无效的 VGMdb 碟号或音轨".into());
-                }
-                let songs = vgmdb_album(client, parts[0]).await?;
-                songs
-                    .into_iter()
-                    .find(|song| song.id == id)
+                vgmdb::details(client, id)
+                    .await
                     .map(ProviderResponse::complete)
-                    .ok_or("VGMdb 未找到该曲目".into())
             }
             _ => unreachable!(),
         }
@@ -214,94 +201,43 @@ async fn json(
         "lastfm" => "https://www.last.fm/",
         _ => "https://vgmdb.net/",
     };
-    let _network = super::network::acquire_for(provider).await?;
-    let response = client
+    let request = client
         .get(url)
         .header("Referer", referer)
         .header("Accept", "application/json")
         .query(params)
-        .timeout(Duration::from_secs(12))
-        .send()
-        .await
-        .map_err(|error| {
-            if let Some(issue) = super::certificate_issue(&error) {
-                format!("{provider}：{issue}")
-            } else if error.is_timeout() {
-                format!("{provider} 请求超时")
-            } else if error.is_connect() {
-                format!("无法连接 {provider} 服务")
-            } else {
-                format!("{provider} 网络请求失败")
-            }
-        })?;
-    // Keep API keys out of transport errors, including errors while reading a body.
-    read_json(response).await.map_err(|message| {
-        let mut safe = message;
-        for (_, value) in params.iter().filter(|(name, _)| *name == "api_key") {
-            safe = safe.replace(value, "[redacted]");
-        }
-        format!("{provider}：{safe}")
-    })
+        .timeout(Duration::from_secs(8));
+    let bytes = super::http::get(
+        request,
+        provider,
+        super::MAX_JSON_BYTES,
+        Duration::from_secs(12),
+    )
+    .await
+    .map_err(|err| format!("{provider}：{}", err.message()))?;
+    super::parse_json(&bytes).map_err(|message| format!("{provider}：{message}"))
 }
+
+mod kugou;
 
 async fn search_kugou(
     client: &Client,
     query: &str,
     limit: usize,
 ) -> ProviderResult<Vec<SearchResult>> {
-    let page_size = limit.to_string();
-    let root = json(
-        client,
-        "kugou",
-        "https://mobilecdn.kugou.com/api/v3/search/song",
-        &[
-            ("format", "json"),
-            ("keyword", query),
-            ("page", "1"),
-            ("pagesize", &page_size),
-            ("showtype", "1"),
-        ],
-    )
-    .await?;
-    require_success(&root, "status", 1, "酷狗搜索接口受限或协议已变化")?;
-    let items = root
-        .pointer("/data/info")
-        .and_then(Value::as_array)
-        .ok_or("酷狗响应缺少 data.info 歌曲列表")?;
-    let mut songs = Vec::new();
-    for item in items.iter().take(limit) {
-        let id = string(item, &["hash", "FileHash"]);
-        if !hash_id(&id) {
-            continue;
-        }
-        let title = string(item, &["songname", "SongName", "songname_original"]);
-        if title.is_empty() {
-            continue;
-        }
-        let duration_ms = number(item, &["duration", "Duration"])
-            .unwrap_or(0)
-            .saturating_mul(1000);
-        let song = SearchResult {
-            provider: "kugou".into(),
-            id: id.clone(),
-            title,
-            artists: split_artists(&string(item, &["singername", "SingerName"])),
-            album: string(item, &["album_name", "AlbumName"]),
-            year: year(&string(item, &["publish_date", "PublishDate"])),
-            cover_url: image_url(&string(
-                item,
-                &["album_sizable_cover", "album_cover", "img"],
-            )),
-            url: Some(format!("https://www.kugou.com/song/#hash={id}")),
-            ..Default::default()
-        };
-        cache_song(song.clone(), duration_ms, Completeness::Complete).await;
-        songs.push(song);
+    kugou::search(client, kugou::Kind::Song, query, limit).await
+}
+
+pub(super) async fn kugou_artwork(
+    client: &Client,
+    kind: &str,
+    query: &str,
+    limit: usize,
+) -> ProviderResult<Vec<SearchResult>> {
+    if kind != "album" {
+        return Ok(Vec::new());
     }
-    if !items.is_empty() && songs.is_empty() {
-        return Err("酷狗搜索结果缺少有效 hash 或歌曲标题，接口结构可能已变化".into());
-    }
-    Ok(songs)
+    kugou::search(client, kugou::Kind::Album, query, limit).await
 }
 
 async fn details_kugou(
@@ -313,6 +249,19 @@ async fn details_kugou(
     if !hash_id(id) {
         return Err("酷狗歌曲 hash 必须是 32 位十六进制".into());
     }
+    // The older detail endpoint can return lyrics even for a metadata-only
+    // selection. A search hit already supplies the fields used by the editor.
+    if !needs.original
+        && !needs.translation
+        && let Some(mut hit) = cached
+    {
+        hit.song.lyrics = None;
+        hit.song.translated_lyrics = None;
+        return Ok(ProviderResponse {
+            value: hit.song,
+            completeness: hit.completeness,
+        });
+    }
     let detail = json(
         client,
         "kugou",
@@ -323,6 +272,10 @@ async fn details_kugou(
     .and_then(|root| {
         require_success(&root, "status", 1, "酷狗详情接口拒绝匿名请求，可能需要登录")?;
         let item = root.get("data").ok_or("酷狗详情缺少 data")?;
+        let hash = string(item, &["hash"]);
+        if !hash.is_empty() && !hash.eq_ignore_ascii_case(id) {
+            return Err("酷狗返回的歌曲编号与请求不符".into());
+        }
         let title = string(item, &["song_name", "audio_name"]);
         if title.is_empty() {
             return Err("酷狗未返回歌曲标题，接口可能需要登录".into());
@@ -331,6 +284,7 @@ async fn details_kugou(
             provider: "kugou".into(),
             id: id.into(),
             title,
+            duration_ms: number(item, &["timelength"]).filter(|ms| *ms > 0),
             artists: split_artists(&string(item, &["author_name"])),
             album: string(item, &["album_name"]),
             year: year(&string(item, &["publish_date"])),
@@ -344,7 +298,12 @@ async fn details_kugou(
             ..Default::default()
         })
     });
-    let duration = cached.as_ref().map(|entry| entry.duration_ms).unwrap_or(0);
+    let cached_duration = cached.as_ref().and_then(|entry| {
+        entry
+            .song
+            .duration_ms
+            .or(Some(entry.duration_ms).filter(|ms| *ms > 0))
+    });
     let mut completeness = Completeness::Complete;
     let mut song = match (detail, cached) {
         (Ok(mut detail), Some(cached)) => {
@@ -359,6 +318,8 @@ async fn details_kugou(
         }
         (Err(error), None) => return Err(error),
     };
+    song.duration_ms = song.duration_ms.or(cached_duration);
+    let duration = song.duration_ms.unwrap_or_default();
     if needs_kugou_lyrics(&song, needs) {
         let duration = duration.to_string();
         match json(
@@ -439,60 +400,6 @@ fn apply_kugou_lyrics(song: &mut SearchResult, root: &Value, needs: LyricNeeds) 
     }
 }
 
-async fn search_kuwo(
-    client: &Client,
-    query: &str,
-    limit: usize,
-) -> ProviderResult<Vec<SearchResult>> {
-    let page_size = limit.to_string();
-    let root = json(
-        client,
-        "kuwo",
-        "https://search.kuwo.cn/r.s",
-        &[
-            ("all", query),
-            ("client", "kt"),
-            ("pn", "0"),
-            ("rn", &page_size),
-            ("ft", "music"),
-            ("cluster", "0"),
-            ("encoding", "utf8"),
-            ("rformat", "json"),
-            ("mobi", "1"),
-            ("issubtitle", "1"),
-        ],
-    )
-    .await?;
-    let items = root
-        .get("abslist")
-        .and_then(Value::as_array)
-        .ok_or("酷我响应缺少 abslist，接口可能受限或已变化")?;
-    let mut songs = Vec::new();
-    for item in items.iter().take(limit) {
-        let raw_id = string(item, &["MUSICRID", "DC_TARGETID", "rid"]);
-        let id = raw_id.strip_prefix("MUSIC_").unwrap_or(&raw_id);
-        let title = string(item, &["SONGNAME", "NAME", "name"]);
-        if !numeric(id) || title.is_empty() {
-            continue;
-        }
-        songs.push(SearchResult {
-            provider: "kuwo".into(),
-            id: id.into(),
-            title,
-            artists: split_artists(&string(item, &["ARTIST", "artist"])),
-            album: string(item, &["ALBUM", "album"]),
-            year: year(&string(item, &["RELEASEDATE", "releaseDate"])),
-            cover_url: image_url(&string(item, &["albumpic", "pic"])),
-            url: Some(format!("https://www.kuwo.cn/play_detail/{id}")),
-            ..Default::default()
-        });
-    }
-    if !items.is_empty() && songs.is_empty() {
-        return Err("酷我搜索结果缺少有效歌曲编号或标题，接口结构可能已变化".into());
-    }
-    Ok(songs)
-}
-
 fn kugou_translation(original: &str, content: &str) -> Option<String> {
     // v1's landata type=1 stores a bracketed, ordered translation list rather
     // than LRC. It must match the original's distinct timestamp count exactly.
@@ -554,14 +461,19 @@ fn kugou_translation(original: &str, content: &str) -> Option<String> {
     )
 }
 
+pub(super) mod kuwo;
+
 async fn details_kuwo(
     client: &Client,
     id: &str,
     include_lyrics: bool,
     cached: Option<CachedSong>,
 ) -> ProviderResult<ProviderResponse<SearchResult>> {
-    if !numeric(id) {
+    if !kuwo::valid_id(id) {
         return Err("无效的酷我歌曲编号".into());
+    }
+    if !include_lyrics {
+        return kuwo::metadata_only(client, id, cached).await;
     }
     let root = match json(
         client,
@@ -589,56 +501,55 @@ async fn details_kuwo(
         artists: split_artists(&string(info, &["artist", "artistName"])),
         album: string(info, &["album", "albumName"]),
         year: year(&string(info, &["releaseDate", "publishDate"])),
-        cover_url: image_url(&string(info, &["pic", "pic120"])),
+        cover_url: kuwo::album_cover(info),
         url: Some(format!("https://www.kuwo.cn/play_detail/{id}")),
         ..Default::default()
     };
     if let Some(cached) = cached {
         fill_missing(&mut song, &cached.song);
+        song.duration_ms = cached.song.duration_ms;
     }
     if song.title.is_empty() {
         return Err("酷我未返回歌曲详情；匿名接口可能受限".into());
     }
-    if include_lyrics {
-        if let Some(lines) = data.get("lrclist").and_then(Value::as_array) {
-            let mut original = Vec::new();
-            let mut seen = HashSet::new();
-            let mut multiline = false;
-            for line in lines.iter().take(20_000) {
-                let time = string(line, &["time"])
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|time| time.is_finite() && (0.0..=86_400.0).contains(time));
-                let text = decode_lyric_entities(&string(line, &["lineLyric"]));
-                if let Some(time) = time {
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    let ms = (time * 1000.0).round() as u64;
-                    let formatted = format!(
-                        "[{:02}:{:02}.{:03}]{}",
-                        ms / 60_000,
-                        ms / 1000 % 60,
-                        ms % 1000,
-                        text
-                    );
-                    if !seen.insert(ms) {
-                        multiline = true;
-                    }
-                    original.push(formatted);
+    if let Some(lines) = data.get("lrclist").and_then(Value::as_array) {
+        let mut original = Vec::new();
+        let mut seen = HashSet::new();
+        let mut multiline = false;
+        for line in lines.iter().take(20_000) {
+            let time = string(line, &["time"])
+                .parse::<f64>()
+                .ok()
+                .filter(|time| time.is_finite() && (0.0..=86_400.0).contains(time));
+            let text = decode_lyric_entities(&string(line, &["lineLyric"]));
+            if let Some(time) = time {
+                if text.trim().is_empty() {
+                    continue;
                 }
-            }
-            song.lyrics = nonempty(original.join("\n"));
-            if multiline {
-                song.warnings.push(
-                    "酷我同一时间的多行歌词已原样保留，接口未标明原文/译文关系，未自动推断".into(),
+                let ms = (time * 1000.0).round() as u64;
+                let formatted = format!(
+                    "[{:02}:{:02}.{:03}]{}",
+                    ms / 60_000,
+                    ms / 1000 % 60,
+                    ms % 1000,
+                    text
                 );
+                if !seen.insert(ms) {
+                    multiline = true;
+                }
+                original.push(formatted);
             }
         }
-        if song.lyrics.is_none() {
-            song.warnings
-                .push("酷我未返回可用歌词，歌曲资料仍可使用".into());
+        song.lyrics = nonempty(original.join("\n"));
+        if multiline {
+            song.warnings.push(
+                "酷我同一时间的多行歌词已原样保留，接口未标明原文/译文关系，未自动推断".into(),
+            );
         }
+    }
+    if song.lyrics.is_none() {
+        song.warnings
+            .push("酷我未返回可用歌词，歌曲资料仍可使用".into());
     }
     cache_song(song.clone(), 0, Completeness::Complete).await;
     Ok(ProviderResponse::complete(song))
@@ -669,15 +580,25 @@ pub(super) async fn lastfm_json(
         &args,
     )
     .await?;
-    if let Some(code) = root.get("error") {
-        return Err(format!(
-            "Last.fm 错误 {}：{}",
-            code,
-            string(&root, &["message"]).replace(key, "[redacted]")
-        ));
+    lastfm_response(root)
+}
+
+fn lastfm_response(root: Value) -> ProviderResult<Value> {
+    if let Some(value) = root.get("error") {
+        // Never echo a service message that may contain the complete request or key.
+        return Err(
+            match value.as_u64().or_else(|| value.as_str()?.parse().ok()) {
+                Some(10) => "Last.fm API key 无效，请检查设置（错误码 10）".into(),
+                Some(26) => "Last.fm API key 已停用（错误码 26）".into(),
+                Some(29) => "Last.fm 请求频率受限，请稍后重试（错误码 29）".into(),
+                Some(code) => format!("Last.fm 请求失败（错误码 {code}）"),
+                None => "Last.fm 返回了无法识别的错误".into(),
+            },
+        );
     }
     Ok(root)
 }
+
 async fn search_lastfm(
     client: &Client,
     query: &str,
@@ -771,144 +692,37 @@ async fn details_lastfm(
         ..Default::default()
     })
 }
-fn lastfm_image(item: &Value) -> Option<String> {
+pub(super) fn lastfm_image(item: &Value) -> Option<String> {
     let images = item.get("image")?.as_array()?;
-    for size in ["mega", "extralarge", "large", "medium", "small"] {
-        for image in images
-            .iter()
-            .filter(|image| image["size"].as_str() == Some(size))
-        {
-            let url = string(image, &["#text"]);
-            if url.contains("2a96cbd8b46e442fc41c2b86b821562f") {
-                continue;
+    images
+        .iter()
+        .filter_map(|image| {
+            let raw = string(image, &["#text"]);
+            if raw
+                .to_ascii_lowercase()
+                .contains("2a96cbd8b46e442fc41c2b86b821562f")
+            {
+                return None;
             }
-            if let Some(url) = image_url(&url) {
-                return Some(url);
-            }
-        }
-    }
-    None
+            let url = public_url(
+                &raw,
+                &["lastfm.freetls.fastly.net", "lastfm-img2.akamaized.net"],
+            )?;
+            let score = match image["size"].as_str() {
+                Some("mega") => 5,
+                Some("extralarge") => 4,
+                Some("large") => 3,
+                Some("medium") => 2,
+                Some("small") => 1,
+                _ => 0,
+            };
+            Some((score, url))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, url)| url)
 }
 
-async fn search_vgmdb(
-    client: &Client,
-    query: &str,
-) -> ProviderResult<ProviderResponse<Vec<SearchResult>>> {
-    if query.chars().count() < 3 {
-        return Err("VGMdb 专辑搜索至少需要 3 个字符".into());
-    }
-    let root = json(
-        client,
-        "vgmdb",
-        "https://vgmdb.info/search/albums",
-        &[("q", query), ("format", "json")],
-    )
-    .await?;
-    let albums = root
-        .pointer("/results/albums")
-        .and_then(Value::as_array)
-        .ok_or("VGMdb 第三方服务未返回专辑列表，服务可能已停止或页面结构改变")?;
-    let mut songs = Vec::new();
-    let mut errors = Vec::new();
-    // A VGMdb album is expanded into real tracks; album names are never exposed
-    // as invented song titles which could overwrite the user's TITLE tag.
-    for album in albums.iter().take(3) {
-        let link = string(album, &["link"]);
-        let id = link.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-        if !numeric(id) {
-            continue;
-        }
-        match vgmdb_album(client, id).await {
-            Ok(mut tracks) => songs.append(&mut tracks),
-            Err(error) => errors.push(error),
-        }
-    }
-    if songs.is_empty() && !albums.is_empty() {
-        return Err(if errors.is_empty() {
-            "VGMdb 专辑未含可读取的曲目表，未生成假歌曲候选".into()
-        } else {
-            errors.join("；")
-        });
-    }
-    if !errors.is_empty() {
-        for song in &mut songs {
-            song.warnings
-                .push(format!("部分 VGMdb 专辑无法展开：{}", errors.join("；")));
-        }
-    }
-    songs.truncate(60);
-    Ok(ProviderResponse {
-        value: songs,
-        completeness: if errors.is_empty() {
-            Completeness::Complete
-        } else {
-            Completeness::Partial
-        },
-    })
-}
-async fn vgmdb_album(client: &Client, id: &str) -> ProviderResult<Vec<SearchResult>> {
-    if !numeric(id) {
-        return Err("无效的 VGMdb 专辑编号".into());
-    }
-    let root = json(
-        client,
-        "vgmdb",
-        &format!("https://vgmdb.info/album/{id}"),
-        &[("format", "json")],
-    )
-    .await?;
-    let album = localized(&root["names"])
-        .or_else(|| nonempty(string(&root, &["name"])))
-        .ok_or("VGMdb 专辑详情没有名称")?;
-    let date = year(&string(&root, &["release_date"]));
-    let cover = image_url(&string(&root, &["picture_full", "picture_thumb"]));
-    let mut warnings = vec![VGMDB_NOTICE.into()];
-    if root
-        .get("performers")
-        .and_then(Value::as_array)
-        .is_some_and(|performers| !performers.is_empty())
-    {
-        warnings.push(
-            "VGMdb 提供的是整张专辑演出者，未将其当作每曲艺术家写入；请保留或另行确认原 ARTIST。"
-                .into(),
-        );
-    }
-    let discs = root
-        .get("discs")
-        .and_then(Value::as_array)
-        .ok_or("VGMdb 专辑详情没有曲目表")?;
-    let mut songs = Vec::new();
-    for (disc_index, disc) in discs.iter().take(100).enumerate() {
-        if let Some(tracks) = disc.get("tracks").and_then(Value::as_array) {
-            for (track_index, track) in tracks.iter().take(1000).enumerate() {
-                let Some(title) =
-                    localized(&track["names"]).or_else(|| nonempty(string(track, &["name"])))
-                else {
-                    continue;
-                };
-                songs.push(SearchResult {
-                    provider: "vgmdb".into(),
-                    id: format!("{id}:{}:{}", disc_index + 1, track_index + 1),
-                    title,
-                    // Album-level performers cannot establish track credits.
-                    artists: Vec::new(),
-                    album: album.clone(),
-                    year: date.clone(),
-                    track: Some((track_index + 1).to_string()),
-                    disc: Some((disc_index + 1).to_string()),
-                    cover_url: cover.clone(),
-                    url: Some(format!("https://vgmdb.net/album/{id}")),
-                    warnings: warnings.clone(),
-                    ..Default::default()
-                });
-                if songs.len() >= 1000 {
-                    return Ok(songs);
-                }
-            }
-        }
-    }
-    Ok(songs)
-}
+mod vgmdb;
 
 fn fill_missing(song: &mut SearchResult, fallback: &SearchResult) {
     if song.title.is_empty() {
@@ -1039,6 +853,41 @@ fn image_url(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lastfm_failures_never_echo_parameters_or_server_messages() {
+        for code in [
+            json!(10),
+            json!("26"),
+            json!(29),
+            json!("opaque"),
+            json!({"key":"opaque"}),
+        ] {
+            let result = lastfm_response(json!({"error":code,"message":"opaque"})).unwrap_err();
+            assert!(!result.contains("opaque"));
+            if let Some(status) = code.as_u64() {
+                assert!(result.contains(&status.to_string()));
+            }
+        }
+        assert!(lastfm_response(json!({"track":{}})).is_ok());
+    }
+
+    #[test]
+    fn lastfm_picks_real_images_only_and_respects_size() {
+        let mut item = json!({"image":[
+            {"size":"mega","#text":"https://lastfm.freetls.fastly.net/i/u/2a96cbd8b46e442fc41c2b86b821562f.png"},
+            {"size":"large","#text":"https://img2.kuwo.cn/wrong.jpg"}
+        ]});
+        assert!(lastfm_image(&item).is_none());
+        item["image"].as_array_mut().unwrap().extend([
+            json!({"size":"extralarge","#text":"http://lastfm.freetls.fastly.net/i/u/cover.jpg"}),
+            json!({"size":"medium","#text":"https://lastfm.freetls.fastly.net/i/u/small.jpg"}),
+        ]);
+        assert_eq!(
+            lastfm_image(&item).as_deref(),
+            Some("https://lastfm.freetls.fastly.net/i/u/cover.jpg")
+        );
+    }
 
     #[test]
     fn fallback_metadata_is_structurally_partial_even_for_http_503_wording() {

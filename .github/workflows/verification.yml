@@ -88,6 +88,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python docs/riffden-audit-repro.py $cli --strict --during-write --fixtures $tak $mp3
 
+      - name: Verify the latest public release and artwork using the Windows ZIP
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/riffden-acceptance-')
+        timeout-minutes: 5
+        run: python -u scripts/test-live-metadata.py '.build/解压 测试/music-tag-cli.exe' --release-check --archive-sample
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -120,4 +125,4 @@ jobs:
       - name: Verify public release status and direct album artwork from the Linux tarball
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/riffden-acceptance-')
         timeout-minutes: 5
-        run: python3 -u scripts/test-live-metadata.py .build/unpacked/MusicTag-Linux-x64/music-tag-cli --release-check
+        run: python3 -u scripts/test-live-metadata.py .build/unpacked/MusicTag-Linux-x64/music-tag-cli --release-check --archive-sample

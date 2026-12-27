@@ -659,14 +659,11 @@ impl Application {
                 args, "path",
             )?))?)?),
             "cover_download" => {
-                let bytes = self
-                    .runtime
-                    .block_on(cancellable(
-                        cancelled,
-                        music_tag_providers::download_cover(string(args, "url")?),
-                    ))?
-                    .map_err(|e| Error::new("download", e))?;
-                Ok(serde_json::to_value(covers::picture(bytes)?)?)
+                let picture = self.runtime.block_on(cancellable(
+                    cancelled,
+                    covers::download(string(args, "url")?),
+                ))??;
+                Ok(serde_json::to_value(picture)?)
             }
             "cover_export" => {
                 let picture: music_tag_taglib::Picture =

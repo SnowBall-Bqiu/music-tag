@@ -184,7 +184,27 @@ public sealed class SearchResult
     public string? Url { get; set; }
     public string? TranslatedLyrics { get; set; }
     public List<string> Warnings { get; set; } = [];
-    [JsonIgnore] public string Subtitle => $"{string.Join(" / ", Artists)} · {Album} · {L10n.T(Provider switch { "netease" => "网易云", "qq" => "QQ 音乐", "musicbrainz" => "MusicBrainz", "itunes" => "iTunes", _ => Provider })}";
+    [JsonIgnore] public string ProviderLabel => L10n.T(Provider switch
+    {
+        "netease" => "网易云", "qq" => "QQ 音乐", "musicbrainz" => "MusicBrainz", "itunes" => "iTunes",
+        "kugou" => "酷狗", "kuwo" => "酷我", "vgmdb" => "VGMdb", "lastfm" => "Last.fm", _ => Provider
+    });
+    [JsonIgnore] public string Subtitle => string.Join(" · ",
+        new[] { string.Join(" / ", Artists), Album == Title ? "" : Album, ProviderLabel }
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
+
+    internal static SearchResult? OtherCoverSource(IReadOnlyList<SearchResult> results, int current)
+    {
+        if (current < 0 || current >= results.Count) return null;
+        var selected = results[current];
+        for (int step = 1; step < results.Count; step++)
+        {
+            var next = results[(current + step) % results.Count];
+            if (!string.IsNullOrWhiteSpace(next.CoverUrl) && next.CoverUrl != selected.CoverUrl
+                && next.Provider != selected.Provider) return next;
+        }
+        return null;
+    }
 }
 
 public sealed record SidecarMove(string From, string To, string SourceVersion);

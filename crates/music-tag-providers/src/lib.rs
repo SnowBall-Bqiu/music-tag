@@ -5,8 +5,11 @@ pub use artwork::search_artwork;
 mod flight;
 mod http;
 mod legacy_sources;
+mod netease;
 mod network;
+mod qq;
 mod response_cache;
+mod routes;
 pub mod updates;
 
 pub use network::{create_network_limit, network_scope, with_network_concurrency};
@@ -17,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::{sync::Mutex, time::Instant};
@@ -167,6 +170,13 @@ fn canonical_provider(provider: &str) -> Option<&'static str> {
     }
 }
 
+fn metadata_redirect(source: &Url, destination: &Url) -> bool {
+    destination.scheme() == "https"
+        && destination.origin() == source.origin()
+        && destination.username().is_empty()
+        && destination.password().is_none()
+}
+
 fn client() -> Result<Client, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     CLIENT
@@ -175,9 +185,21 @@ fn client() -> Result<Client, String> {
                 .user_agent(USER_AGENT)
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(25))
-                .redirect(reqwest::redirect::Policy::limited(4))
+                .referer(false)
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 5
+                        || !attempt
+                            .previous()
+                            .first()
+                            .is_some_and(|source| metadata_redirect(source, attempt.url()))
+                    {
+                        attempt.error("资料请求的重定向不符合访问规则")
+                    } else {
+                        attempt.follow()
+                    }
+                }))
                 .build()
-                .map_err(|e| format!("无法初始化 HTTP 客户端：{e}"))
+                .map_err(|_| "无法初始化 HTTP 客户端".into())
         })
         .clone()
 }
@@ -411,6 +433,9 @@ async fn search_selected(
             if let Some(songs) = response_cache::get(&key).await {
                 return Ok(songs);
             }
+            if provider == "qq" {
+                return qq::search(client, query, "song", limit, key).await;
+            }
             let body = song_search_body(client, provider, query, itunes_country, limit).await?;
             let songs = parse_search(provider, &body, limit)?;
             response_cache::put(key, songs.clone(), Completeness::Complete).await;
@@ -470,14 +495,6 @@ async fn song_search_body(
             )
             .await?
         }
-        "qq" => qq_request(
-            client,
-            json!({"req_0": {
-                "method": "DoSearchForQQMusicDesktop", "module": "music.search.SearchCgiService",
-                "param": {"search_type": 0, "query": query, "page_num": 1, "num_per_page": limit}
-            }}),
-        )
-        .await?,
         _ => return Err("不支持的数据源".into()),
     })
 }
@@ -602,18 +619,6 @@ fn json_weight(v: &Value) -> usize {
         }
 }
 
-async fn qq_request(client: &Client, payload: Value) -> Result<Value, String> {
-    let _network = network::acquire_for("qq").await?;
-    let response = client
-        .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
-        .header("Referer", "https://y.qq.com/")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(network_error)?;
-    read_json(response).await
-}
-
 // Report actionable categories only. Transport errors may retain a URL with
 // the user's search text, metadata or a provider key. Never format those URLs.
 fn certificate_issue(mut error: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
@@ -705,11 +710,8 @@ async fn read_limited(response: Response, limit: usize) -> Result<Vec<u8>, Strin
 }
 
 fn netease_list<'a>(root: &'a Value, kind: &str) -> Result<&'a [Value], String> {
-    require_code(root, "/code", 200)?;
+    netease::check_response(root)?;
     let result = &root["result"];
-    if result.is_string() && root.get("abroad").is_some() {
-        return Err("网易云在当前网络未返回可读列表，可能有地区限制，请尝试其他来源".into());
-    }
     let (key, count) = match kind {
         "song" => ("songs", "songCount"),
         "album" => ("albums", "albumCount"),
@@ -736,13 +738,7 @@ fn parse_search(provider: &str, root: &Value, limit: usize) -> Result<Vec<Search
             .and_then(Value::as_array)
             .map(Vec::as_slice),
         "netease" => Some(netease_list(root, "song")?),
-        "qq" => {
-            require_code(root, "/code", 0)?;
-            require_code(root, "/req_0/code", 0)?;
-            root.pointer("/req_0/data/body/song/list")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-        }
+        "qq" => Some(qq::full_list(root, "song")?),
         _ => return Err("不支持的数据源".into()),
     }
     .ok_or_else(|| "数据源响应缺少歌曲列表，接口可能已改变".to_string())?;
@@ -809,6 +805,18 @@ fn artists(value: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+fn itunes_image(item: &Value) -> Option<String> {
+    let mut url = Url::parse(item["artworkUrl100"].as_str()?).ok()?;
+    if url.scheme() == "http" {
+        url.set_scheme("https").ok()?;
+    }
+    let host = url.host_str()?;
+    (allowed_cover_url(&url)
+        && (host == "mzstatic.com" || host.ends_with(".mzstatic.com"))
+        && url.path() != "/")
+        .then(|| url.to_string())
+}
+
 fn parse_song(provider: &str, song: &Value) -> Option<SearchResult> {
     let mut result = SearchResult {
         provider: provider.into(),
@@ -817,10 +825,7 @@ fn parse_song(provider: &str, song: &Value) -> Option<SearchResult> {
     result.duration_ms = match provider {
         "musicbrainz" => song.get("length").and_then(Value::as_u64),
         "itunes" => song.get("trackTimeMillis").and_then(Value::as_u64),
-        "netease" => song
-            .get("duration")
-            .or_else(|| song.get("dt"))
-            .and_then(Value::as_u64),
+        "netease" => song["duration"].as_u64().or_else(|| song["dt"].as_u64()),
         "qq" => song
             .get("interval")
             .and_then(Value::as_u64)
@@ -850,7 +855,12 @@ fn parse_song(provider: &str, song: &Value) -> Option<SearchResult> {
                 result.album = text(release, "title");
                 result.year = year(&text(release, "date"));
                 let release_id = text(release, "id");
-                if valid_mbid(&release_id) {
+                if valid_mbid(&release_id)
+                    && release
+                        .pointer("/cover-art-archive/front")
+                        .and_then(Value::as_bool)
+                        != Some(false)
+                {
                     result.cover_url = Some(format!(
                         "https://coverartarchive.org/release/{release_id}/front-500"
                     ));
@@ -888,38 +898,42 @@ fn parse_song(provider: &str, song: &Value) -> Option<SearchResult> {
             result.track = number(song, "trackNumber");
             result.disc = song.get("discNumber").and_then(positive_number);
             result.genre = nonempty(text(song, "primaryGenreName"));
-            result.cover_url = nonempty(text(song, "artworkUrl100"));
+            result.cover_url = itunes_image(song);
             result.url = nonempty(text(song, "trackViewUrl"));
         }
         "netease" => {
-            result.id = number(song, "id")?;
+            result.id = netease::item_id(song)?;
             result.title = text(song, "name");
-            result.artists = artists(
-                song,
-                if song.get("artists").is_some() {
-                    "artists"
-                } else {
-                    "ar"
-                },
-            );
+            result.artists = artists(song, "artists");
+            if result.artists.is_empty() {
+                result.artists = artists(song, "ar");
+            }
             let album = song
                 .get("album")
+                .filter(|album| album.is_object())
                 .or_else(|| song.get("al"))
                 .unwrap_or(&Value::Null);
             result.album = text(album, "name");
-            result.cover_url = nonempty(text(album, "picUrl"));
+            result.cover_url = netease::cover_url(album, false);
             result.year = album
                 .get("publishTime")
                 .and_then(Value::as_i64)
-                .and_then(year_from_millis);
-            result.track = number(song, "no");
-            result.disc = song.get("cd").and_then(disc_number);
+                .and_then(year_from_millis)
+                .or_else(|| song["publishTime"].as_i64().and_then(year_from_millis));
+            result.track = positive_number(&song["no"]);
+            result.disc = disc_number(&song["cd"]).or_else(|| disc_number(&song["disc"]));
             result.url = Some(format!("https://music.163.com/song?id={}", result.id));
         }
         "qq" => {
             result.id = text(song, "mid");
+            if !valid_qq_mid(&result.id) {
+                return None;
+            }
             result.title = nonempty(text(song, "title")).unwrap_or_else(|| text(song, "name"));
             result.artists = artists(song, "singer");
+            if result.artists.is_empty() {
+                result.artists = nonempty(text(song, "singer")).into_iter().collect();
+            }
             let album = &song["album"];
             result.album = nonempty(text(album, "title")).unwrap_or_else(|| text(album, "name"));
             result.year =
@@ -933,7 +947,7 @@ fn parse_song(provider: &str, song: &Value) -> Option<SearchResult> {
             let album_mid = text(album, "mid");
             if valid_qq_mid(&album_mid) {
                 result.cover_url = Some(format!(
-                    "https://y.qq.com/music/photo_new/T002R800x800M000{album_mid}.jpg"
+                    "https://y.gtimg.cn/music/photo_new/T002R800x800M000{album_mid}.jpg"
                 ));
             }
             result.url = Some(format!("https://y.qq.com/n/ryqq/songDetail/{}", result.id));
@@ -1107,6 +1121,7 @@ async fn fetch_details_uncached(
     }
     if !match provider {
         "musicbrainz" => valid_mbid(id),
+        "netease" => netease::valid_id(id),
         "qq" => valid_qq_mid(id),
         _ => valid_numeric_id(id),
     } {
@@ -1123,6 +1138,7 @@ async fn fetch_details_uncached(
             )
             .await?;
             parse_song(provider, &body)
+                .filter(|recording| recording.id.eq_ignore_ascii_case(id))
                 .map(ProviderResponse::complete)
                 .ok_or_else(|| "未找到歌曲详情".into())
         }
@@ -1145,20 +1161,7 @@ async fn fetch_details_uncached(
                 .ok_or_else(|| "未找到歌曲详情".into())
         }
         "netease" => {
-            let ids = format!("[{id}]");
-            let body = get_json(
-                &client,
-                provider,
-                "https://music.163.com/api/song/detail/",
-                &[("id", id), ("ids", &ids)],
-            )
-            .await?;
-            require_code(&body, "/code", 200)?;
-            let mut song = body
-                .get("songs")
-                .and_then(Value::as_array)
-                .and_then(|songs| songs.iter().find_map(|song| parse_song(provider, song)))
-                .ok_or("未找到歌曲详情")?;
+            let mut song = netease::detail(&client, id).await?;
             if !include_lyrics {
                 return Ok(ProviderResponse::complete(song));
             }
@@ -1197,13 +1200,7 @@ async fn fetch_details_uncached(
             })
         }
         "qq" => {
-            let body = qq_request(&client, json!({"req_0": {"module": "music.pf_song_detail_svr", "method": "get_song_detail_yqq", "param": {"song_mid": id}}})).await?;
-            require_code(&body, "/code", 0)?;
-            require_code(&body, "/req_0/code", 0)?;
-            let mut song = body
-                .pointer("/req_0/data/track_info")
-                .and_then(|song| parse_song(provider, song))
-                .ok_or("未找到歌曲详情")?;
+            let mut song = qq::details(&client, id).await?;
             if !include_lyrics {
                 return Ok(ProviderResponse::complete(song));
             }
@@ -1316,71 +1313,77 @@ fn allowed_cover_url(url: &Url) -> bool {
     })
 }
 
+/// The network layer recognizes image signatures. The application performs
+/// the full decode with its own image limits before previewing or writing.
+#[derive(Clone)]
+pub struct DownloadedCover(Arc<[u8]>);
+
+type CoverCache = Vec<(String, Instant, DownloadedCover)>;
+
+fn cover_cache() -> std::sync::MutexGuard<'static, CoverCache> {
+    static CACHE: std::sync::Mutex<CoverCache> = std::sync::Mutex::new(Vec::new());
+    CACHE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+impl DownloadedCover {
+    /// Only pass the decoder here. A later write or resize error must not
+    /// evict a valid image. A late failure must not evict a newer response.
+    pub fn decode<T, E>(self, decode: impl FnOnce(Vec<u8>) -> Result<T, E>) -> Result<T, E> {
+        decode(self.0.to_vec()).inspect_err(|_| {
+            cover_cache().retain(|(_, _, entry)| !Arc::ptr_eq(&entry.0, &self.0));
+        })
+    }
+}
+
+/// Download signature-checked artwork for callers that only need the bytes.
+pub async fn download_cover(url: &str) -> Result<Vec<u8>, String> {
+    Ok(download_cover_for_decode(url).await?.0.to_vec())
+}
+
 /// Only HTTPS artwork hosts used by supported providers are accepted. Every
 /// redirect is checked as well; the body has a hard streaming size limit.
-pub async fn download_cover(url: &str) -> Result<Vec<u8>, String> {
-    type CoverCache = Mutex<Vec<(String, Instant, Vec<u8>)>>;
-    static CACHE: OnceLock<CoverCache> = OnceLock::new();
-    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+pub async fn download_cover_for_decode(url: &str) -> Result<DownloadedCover, String> {
     let url = Url::parse(url).map_err(|_| "无效的封面 URL")?;
     if !allowed_cover_url(&url) {
         return Err("封面必须使用已支持音乐平台的 HTTPS 图片地址".into());
     }
-    static PENDING: flight::Flights<String, Vec<u8>> = flight::Flights::new();
+    cached_cover(url.to_string(), async {
+        let client = routes::cover_client(&url)?;
+        fetch_cover(client, url).await
+    })
+    .await
+}
+
+async fn cached_cover(
+    url: String,
+    request: impl Future<Output = Result<Vec<u8>, String>>,
+) -> Result<DownloadedCover, String> {
+    static PENDING: flight::Flights<String, DownloadedCover> = flight::Flights::new();
     PENDING
-        .run(url.to_string(), async {
-            let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+        .run(url.clone(), async {
             {
-                let mut entries = cache.lock().await;
+                let mut entries = cover_cache();
                 entries.retain(|(_, time, _)| time.elapsed() < Duration::from_secs(1800));
-                if let Some((_, _, bytes)) = entries.iter().find(|(key, _, _)| key == url.as_str())
-                {
-                    return Ok(bytes.clone());
+                if let Some((_, _, entry)) = entries.iter().find(|(key, _, _)| key == &url) {
+                    return Ok(entry.clone());
                 }
             }
-            let client = CLIENT
-                .get_or_init(|| {
-                    Client::builder()
-                        .user_agent(USER_AGENT)
-                        .connect_timeout(Duration::from_secs(5))
-                        .timeout(Duration::from_secs(12))
-                        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                            if attempt.previous().len() >= 5 {
-                                attempt.error("封面重定向过多")
-                            } else if !allowed_cover_url(attempt.url()) {
-                                attempt.error("封面重定向到不支持的地址")
-                            } else {
-                                attempt.follow()
-                            }
-                        }))
-                        .build()
-                        .map_err(|e| e.to_string())
-                })
-                .as_ref()
-                .map_err(Clone::clone)?;
-            let bytes = fetch_cover(client, url.clone()).await?;
+            let bytes = request.await?;
             // Validate actual bytes; HTML error pages must never become embedded covers.
             if !is_supported_image(&bytes) {
                 return Err("封面响应不是支持的 JPEG、PNG、GIF 或 WebP 图片".into());
             }
-            let mut entries = cache.lock().await;
-            while entries
-                .iter()
-                .map(|(_, _, bytes)| bytes.len())
-                .sum::<usize>()
-                + bytes.len()
-                > 32 * 1024 * 1024
+            let image = DownloadedCover(bytes.into());
+            let mut entries = cover_cache();
+            let mut size = entries.iter().map(|(_, _, e)| e.0.len()).sum::<usize>();
+            while !entries.is_empty()
+                && (entries.len() >= 128 || size + image.0.len() > 32 * 1024 * 1024)
             {
-                if entries.is_empty() {
-                    break;
-                }
-                entries.remove(0);
+                let (_, _, removed) = entries.remove(0);
+                size -= removed.0.len();
             }
-            if entries.len() >= 128 {
-                entries.remove(0);
-            }
-            entries.push((url.to_string(), Instant::now(), bytes.clone()));
-            Ok(bytes)
+            entries.push((url, Instant::now(), image.clone()));
+            Ok(image)
         })
         .await
 }
@@ -1388,11 +1391,16 @@ pub async fn download_cover(url: &str) -> Result<Vec<u8>, String> {
 async fn fetch_cover(client: &Client, url: Url) -> Result<Vec<u8>, String> {
     use http::Failure;
     use reqwest::StatusCode;
+    let archive = routes::archive(&url);
     http::get(
         client.get(url),
         "cover",
         MAX_COVER_BYTES,
-        Duration::from_secs(12),
+        if archive {
+            routes::ARCHIVE_BUDGET
+        } else {
+            Duration::from_secs(12)
+        },
     )
     .await
     .map_err(|failure| match failure {
@@ -1401,6 +1409,12 @@ async fn fetch_cover(client: &Client, url: Url) -> Result<Vec<u8>, String> {
         }
         Failure::Status(StatusCode::SERVICE_UNAVAILABLE, _) => {
             "封面服务暂时繁忙（HTTP 503），歌曲标签资料仍可使用".into()
+        }
+        Failure::Timeout if archive => routes::ARCHIVE_ERROR.into(),
+        Failure::Transport(ref e)
+            if archive && (e.is_timeout() || e.is_connect()) && certificate_issue(e).is_none() =>
+        {
+            routes::ARCHIVE_ERROR.into()
         }
         error => format!("封面服务：{}", error.message()),
     })
@@ -1416,3 +1430,46 @@ fn is_supported_image(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cover_cache_tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn decode_failure_allows_a_fresh_download_and_spares_a_later_valid_image() {
+        // Both transfers are complete HTTP 200 responses with a valid GIF
+        // signature. Only the second contains the entire single-pixel image.
+        const PIXEL: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\
+            \0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/cover", server.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move {
+            for body in [&PIXEL[..6], PIXEL] {
+                let (mut connection, _) = server.accept().await.unwrap();
+                assert!(connection.read(&mut [0; 2048]).await.unwrap() > 0);
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                connection.write_all(headers.as_bytes()).await.unwrap();
+                connection.write_all(body).await.unwrap();
+            }
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let request = || cached_cover(url.to_string(), fetch_cover(&client, url.clone()));
+        let decode = |bytes: Vec<u8>| (bytes == PIXEL).then_some(()).ok_or("broken GIF");
+        let broken = request().await.unwrap();
+        let delayed = broken.clone();
+        assert_eq!(broken.decode(decode), Err("broken GIF"));
+        request().await.unwrap().decode(decode).unwrap();
+        task.await.unwrap();
+        // A second consumer of the old response finishes after the retry.
+        // The server is closed, so another success requires the new cache entry.
+        assert_eq!(delayed.decode(decode), Err("broken GIF"));
+        request().await.unwrap().decode(decode).unwrap();
+    }
+}
