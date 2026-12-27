@@ -24,6 +24,14 @@ state="$HOME/.local/share/riffden"
 "$RIFFDEN_CLI" --data-dir "$state" tags read "$HOME/Music/示例.wav"
 ```
 
+## 使用前确认
+
+首次在交互式终端中执行操作时，版权声明会自动按页展示。按回车翻页，输入 `q` 可随时退出。到达末页后，输入 `y`、`yes` 或 `确认` 启用在线功能，输入 `l`、`local` 或 `本地` 仅使用本地功能。末页直接回车、关闭输入或输入其他内容会取消本次操作（退出码 130）。保存选择后，在同一数据目录下不再提醒。帮助与 `schema` 无需确认。
+
+使用非交互式管道时保持 JSON 协议，未选择时仍可按请求联网。AI 使用随包 Skill 须在每个新任务前告知。选择仅本地后，命令行和桌面都会阻止音乐资料、封面及更新请求。
+
+需要切换时，使用相同的 `--data-dir`，向 `settings set --input -` 传入 `{"settings":{"network_choice":"local"}}`。将 `local` 改为 `online` 允许联网，改为 `ask` 则下次人工使用时重新询问。
+
 ## Agent 与自动化
 
 - 随包提供 [Riffden Skill](skills/riffden/SKILL.md) 和[使用说明](skills/riffden/references/usage.md)。将程序绝对路径传给 Agent，或让它继承 `RIFFDEN_CLI`。
@@ -48,6 +56,10 @@ state="$HOME/.local/share/riffden"
 如果本机能访问 GitHub 而容器或 WSL 失败，可在运行 CLI 的 Linux 环境用 `getent ahosts api.github.com github.com` 查看解析结果。回环地址只指向当前网络环境。宿主机上的本地服务不一定能从容器访问。封面档案库的图片还可能从 `coverartarchive.org` 跳转至 `archive.org`，只连通前者不足以下载图片。
 
 需要指定网络出口时，可以仅为启动程序的进程设置 `RIFFDEN_UPDATE_PROXY`（GitHub 更新）或 `RIFFDEN_CAA_PROXY`（封面档案库）。只接受可信且可从当前环境访问的 HTTP 或 HTTPS 代理地址，省略账号、密码、路径、查询串和片段。`NO_PROXY` 仍然有效。未设置时沿用默认网络设置。其他音乐源不使用这两项专用设置。
+
+## 第三方内容与版权投诉
+
+Riffden 与各音乐平台没有官方隶属或合作关系。音乐、歌词和专辑封面等内容的权利归各自权利人所有。详见[版权声明](COPYRIGHT.md)、[English notice](COPYRIGHT.en.md)和[隐私说明](PRIVACY.md)。版权投诉与联系请发邮件至 [report@bqiu.net](mailto:report@bqiu.net)。
 
 ## 随包组件
 

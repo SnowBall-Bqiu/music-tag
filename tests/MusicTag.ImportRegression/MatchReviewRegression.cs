@@ -6,6 +6,7 @@ internal static class MatchReviewRegression
     [
         ("review reads every original tag and picture without switching the dirty editor", DetachedFullSnapshot),
         ("review applies the actual configured field policies including file-only outputs", PreparedPolicies),
+        ("review credits follow file-only lyrics, edits, undo and matching provider IDs", ActualFieldCredits),
         ("review sources include local lyrics and load online alternatives lazily", LazySources),
         ("supplied review candidates use inline comparison lyrics without a detail request", SuppliedLyricsSources),
         ("review replacement delegates stable indices and supports undo without writes", ReplacementAndUndo),
@@ -97,6 +98,46 @@ internal static class MatchReviewRegression
         Equal("original", session.FinalPictures[0].Description, "File-only cover must retain embedded artwork");
         Equal(2, session.Exports.Count, "File-only intentions must be visible separately");
         session.Close();
+    }
+
+    private static async Task ActualFieldCredits()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        var match = AddMatch(fixture);
+        fixture.Audio(fixture.OldTop).Tags["LYRICS"] = ["local fixture"];
+        var options = Options();
+        options.Field("LYRICS").WriteMode = "both";
+        options.Field("LYRICS").Overwrite = false;
+        const string page = "https://y.qq.com/n/ryqq/songDetail/alternative";
+        fixture.Core.Handlers["online_preview"] = _ => Reply(new OnlinePreviewResponse
+        {
+            Updates = new() { ["TITLE"] = ["test title"] },
+            Exports = [new OnlineExport { Field = "LYRICS", Text = "export fixture" }],
+            FieldSources = new()
+            {
+                ["LYRICS"] = System.Text.Json.JsonSerializer.SerializeToElement(new { provider = "qq", id = "alternative", url = page }),
+                ["TITLE"] = System.Text.Json.JsonSerializer.SerializeToElement(new { provider = "netease", id = "one" })
+            }
+        });
+        var session = await Prepare(fixture, match, options);
+        var lyrics = session.TagComparisons.Single(row => row.Key == "LYRICS");
+        Equal("local fixture", lyrics.FinalValue, "Export text must not replace a preserved embedded lyric");
+        Check(lyrics.Credit.Page is null && session.CurrentLyricsCredit.Page?.OriginalString == page,
+            "An exported lyric must have its own source");
+        session.CurrentLyrics = "hand edit";
+        Check(lyrics.Credit.Page is null && session.CurrentLyricsCredit.Page is null, "An edit inherited the old source page");
+        session.UndoLyrics();
+        Equal("local fixture", session.FinalTags["LYRICS"].Single(), "Undo changed a preserved lyric");
+        Check(!lyrics.Credit.CanOpen && session.CurrentLyricsCredit.Page?.OriginalString == page, "Undo lost the output credit");
+        session.Close();
+
+        var correct = new SearchResult { Provider = "qq", Id = "alternative", Url = page };
+        var origin = new SourceFieldOrigin { Provider = "qq", Id = "alternative" };
+        var other = new SearchResult { Provider = "qq", Id = "another", Url = "https://y.qq.com/n/ryqq/songDetail/another" };
+        Check(!FieldCredit.ForField(origin, [other]).CanOpen, "Credit matched another item from the same provider");
+        Check(FieldCredit.ForField(origin, [other, correct]).Page?.OriginalString == page, "Credit did not match its own ID");
+        origin.Url = "https://invalid.example/track";
+        Check(!FieldCredit.ForField(origin, [correct]).CanOpen, "An invalid explicit URL was silently replaced");
     }
 
     private static async Task LazySources()

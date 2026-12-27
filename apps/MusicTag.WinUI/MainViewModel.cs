@@ -708,7 +708,11 @@ public sealed partial class MainViewModel : ObservableObject
     public Task ApplySearchAsync(SearchResult result, bool withCover, bool withLyrics, bool withTags = true, string lyricsMode = "original")
         => ApplySearchAsync(result, LegacyApplicationOptions(withCover, withLyrics, withTags, true, lyricsMode));
 
-    public async Task ApplySearchAsync(SearchResult result, OnlineApplicationOptions options, bool combineSources = false) => await RunAsync("正在读取所选资料…", async () =>
+    public Task ApplySearchAsync(SearchResult result, OnlineApplicationOptions options, bool combineSources = false)
+        => ApplySearchAsync(result, options, combineSources, null);
+
+    internal async Task ApplySearchAsync(SearchResult result, OnlineApplicationOptions options, bool combineSources,
+        Action<IReadOnlyList<SourceAttribution.AppliedField>>? reportSources) => await RunAsync("正在读取所选资料…", async () =>
     {
         if (!HasSelection) throw new InvalidOperationException("请先选择要编辑的本地音乐。");
         var configuration = new OnlineApplicationOptions();
@@ -735,10 +739,11 @@ public sealed partial class MainViewModel : ObservableObject
         if (preview.Cancelled || _cancelRequested) { Status = "已取消填入资料，编辑内容保留。"; return; }
         if (selectionVersion != _selectionVersion || !_selection.Select(f => f.Path).SequenceEqual(selectionPaths, StringComparer.OrdinalIgnoreCase))
         { Status = "所选文件已变化，请重新生成组合预览。"; return; }
+        var appliedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queuedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         _applyingOnline = true;
         try
         {
-            var appliedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // The latest enabled row owns its export destination. Switching a
             // row from file/both to tag-only must cancel its older queued export;
             // disabled rows keep their existing editor and pending state.
@@ -784,6 +789,7 @@ public sealed partial class MainViewModel : ObservableObject
                     else if (export.Field == "COVER") pending.Picture = Pictures.FirstOrDefault();
                 }
                 _pendingOnlineExports.Add(pending);
+                queuedFields.Add(pending.Field);
                 if (pending.Field == "LYRICS") _protectInstrumentalLyrics = configuration.SkipInstrumentalLyrics;
                 _onlineApplicationPending = true;
             }
@@ -792,7 +798,11 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(Lyrics)); OnPropertyChanged(nameof(LyricsMode));
         OnPropertyChanged(nameof(PendingExportCount)); OnPropertyChanged(nameof(HasPendingExports)); NotifyEditorState();
         if (configuration.Field("COVER").WritesTag && preview.Pictures is { Count: > 0 } && (configuration.Field("COVER").Overwrite || !hasCover)) await PreviewCoverAsync(Pictures.FirstOrDefault());
-        OperationDetails.Clear(); foreach (var warning in preview.Warnings) OperationDetails.Add(L10n.Message(warning));
+        var sources = SourceAttribution.Applied(preview, configuration, appliedFields, queuedFields, SearchResults.Prepend(result));
+        OperationDetails.Clear();
+        foreach (var warning in preview.Warnings) OperationDetails.Add(L10n.Message(warning));
+        foreach (var source in sources) OperationDetails.Add(source.Display);
+        reportSources?.Invoke(sources);
         Status = "所选在线资料已填入编辑区，检查后保存。";
         if (HasPendingExports) AppendStatus(" 保存时将导出 {0} 项歌词或封面文件。", PendingExportCount);
         if (preview.Warnings.Count > 0) AppendStatus(" 详细提醒见操作记录。");

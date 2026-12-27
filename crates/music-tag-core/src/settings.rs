@@ -7,7 +7,7 @@ pub fn defaults() -> Value {
     let mut base = json!({
         "recursive": true, "id3v2_version": 3, "mp3_layers":"sync", "keep_modified_time": false,
         "backup_enabled": true, "history_limit": 20,
-        "providers": ["netease", "qq", "musicbrainz", "itunes"],
+        "network_choice": "ask", "providers": ["netease", "qq", "musicbrainz", "itunes"],
         "online_search_limit": 15, "online_provider_search_limits": {},
         "source_field_priority": {}, "composition_mode":"fill_empty",
         "online_application_options": crate::online_application::ApplicationOptions::default(),
@@ -192,6 +192,7 @@ fn validate(key: &str, v: &Value, base: &Value) -> Result<()> {
                 | "delayed_translation"
         ),
         "itunes_country" => s.len() == 2 && s.bytes().all(|c| c.is_ascii_alphabetic()),
+        "network_choice" => matches!(s, "ask" | "local" | "online"),
         "theme" => matches!(s, "system" | "light" | "dark"),
         "language" => matches!(s, "zh-CN" | "zh-TW" | "en-US"),
         "minimum_duration_seconds" => n <= 86400,
@@ -281,6 +282,11 @@ fn effective(saved: &Value) -> Value {
         }
         if let Err(err) = validate(key, value, &base) {
             warnings.push(format!("{key} · {}", err.message));
+            // Only a missing preference is a first run. A damaged preference
+            // must not silently re-enable noninteractive network requests.
+            if key == "network_choice" {
+                result[key] = json!("local");
+            }
             if key == "column_widths"
                 && let Some(map) = value.as_object()
             {
@@ -325,6 +331,7 @@ pub fn read(root: &Path) -> Result<Value> {
         Ok(saved) => Ok(effective(&saved)),
         Err(err) if err.code == "settings" => {
             let mut result = defaults();
+            result["network_choice"] = json!("local");
             result["_settings_warnings"] = json!([err.message]);
             Ok(result)
         }
@@ -352,8 +359,35 @@ pub fn for_client(root: &Path) -> Result<Value> {
     Ok(public(value))
 }
 
+pub(crate) fn local_only_error() -> Error {
+    Error::new(
+        "local_only",
+        "当前仅使用本地功能，请在“关于与隐私”中开启在线功能。",
+    )
+}
+
+pub(crate) fn require_online(root: &Path) -> Result<()> {
+    if crate::network_choice(root)? == "local" {
+        return Err(local_only_error());
+    }
+    Ok(())
+}
+
 pub fn network(root: &Path) -> Result<Value> {
+    let settings = for_composition(root)?;
+    if settings["network_choice"] == "local" {
+        return Err(local_only_error());
+    }
+    Ok(settings)
+}
+
+pub(crate) fn for_composition(root: &Path) -> Result<Value> {
     let mut settings = read(root)?;
+    // The composition engine also handles already supplied local candidates.
+    // In this mode it never needs a credential, even one from a legacy file.
+    if settings["network_choice"] == "local" {
+        return Ok(public(settings));
+    }
     if let Some(id) = settings["lastfm_revision"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -455,7 +489,8 @@ fn write(root: &Path, updates: &Value, expected: Option<&Value>, import: bool) -
                 "请通过 lastfm_api_key 设置受支持的凭据",
             ));
         }
-        if key == EXPLICIT
+        if (import && key == "network_choice")
+            || key == EXPLICIT
             || matches!(
                 key.as_str(),
                 "_settings_warnings" | "lastfm_key_configured" | "lastfm_revision"

@@ -40,7 +40,7 @@ pub async fn preview(
                     let _item = progress.item(path);
                     let version = files::preview_version(Path::new(path))?;
                     let (mut matched, errors) =
-                        preview_one(path, providers, settings, cancelled).await?;
+                        preview_one(root, path, providers, settings, cancelled).await?;
                     if version != files::preview_version(Path::new(path))? {
                         return Err(Error::new(
                             "stale_preview",
@@ -73,6 +73,7 @@ pub async fn preview(
             }
             Ok(None) => {}
             Err(error) if error.code == "cancelled" => {}
+            Err(error) if error.code == "local_only" => return Err(error),
             Err(error) => errors.push(json!({"path":path,"message":error.message})),
         }
     }
@@ -90,6 +91,7 @@ pub async fn preview(
 }
 
 async fn preview_one(
+    root: &Path,
     path: &str,
     providers: &[String],
     settings: &Value,
@@ -143,6 +145,7 @@ async fn preview_one(
     .join(" ");
     match crate::online_application::reference_from_tags(&audio.tags) {
         Ok(Some(reference)) if providers.contains(&reference.provider) => {
+            crate::settings::require_online(root)?;
             match crate::online_application::fetch_reference(&reference, settings, cancelled).await
             {
                 Ok(candidate) => {
@@ -162,6 +165,7 @@ async fn preview_one(
         Err(error) => errors.push(json!({"path":path,"message":error.message})),
         _ => {}
     }
+    crate::settings::require_online(root)?;
     let response = crate::cancellable(
         cancelled,
         crate::online_application::search(&query, providers, settings),
@@ -425,6 +429,16 @@ async fn apply_inner(
                 failed.push(json!({"path":matched.path,"code":error.code,"message":error.message}))
             }
         }
+    }
+    // Keep every receipt if a mixed batch also committed local changes.
+    if succeeded.is_empty()
+        && uncertain.is_empty()
+        && interrupted.is_empty()
+        && !cancelled.load(Ordering::Relaxed)
+        && !failed.is_empty()
+        && failed.iter().all(|row| row["code"] == "local_only")
+    {
+        return Err(crate::settings::local_only_error());
     }
     Ok(
         json!({"operation_id":operation_id,"succeeded":succeeded,"failed":failed,"uncertain":uncertain,"interrupted":interrupted,"cancelled":cancelled.load(Ordering::Relaxed)}),

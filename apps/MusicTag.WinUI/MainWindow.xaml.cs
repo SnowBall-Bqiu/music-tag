@@ -664,10 +664,10 @@ public sealed partial class MainWindow : Window
         void UpdateResultsLayout()
         {
             results.Visibility = ViewModel.SearchResults.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            results.Height = Math.Clamp(ViewModel.SearchResults.Count * 56, 96, 240);
+            results.Height = Math.Clamp(ViewModel.SearchResults.Count * 112, 112, 268);
         }
         UpdateResultsLayout();
-        results.ItemTemplate = (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><StackPanel Padding='4,6'><TextBlock Text='{Binding Title}' FontWeight='SemiBold'/><TextBlock Text='{Binding Subtitle}' FontSize='12' Opacity='0.7' TextWrapping='Wrap'/></StackPanel></DataTemplate>");
+        ConfigureOnlineResults(results, artwork: false);
         var options = ViewModel.SearchApplicationOptions;
         if (target is not null)
         {
@@ -679,12 +679,13 @@ public sealed partial class MainWindow : Window
         SearchResult[]? compositionSelection = null;
         var help = new TextBlock { Text = L10n.T("资料先填入编辑区；选择存到文件的歌词和封面，也会在点击保存标签后输出。来源没有返回的内容会保留原值。"), TextWrapping = TextWrapping.Wrap, MaxWidth = 620, Opacity = 0.7 };
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 620 };
+        var applied = new StackPanel { Spacing = 4, Visibility = Visibility.Collapsed };
         var content = new StackPanel { Spacing = 12 };
         if (agent)
         {
             query.IsReadOnly = true;
             results.IsEnabled = false;
-            foreach (var item in new UIElement[] { query, results, help }) content.Children.Add(item);
+            foreach (var item in new UIElement[] { query, results, help, OnlineContentNotice() }) content.Children.Add(item);
             ShowAgentReviewSurface("search", L10n.T("在线音乐资料"), content, () =>
             {
                 query.Text = ViewModel.SearchQuery;
@@ -693,11 +694,15 @@ public sealed partial class MainWindow : Window
             });
             return;
         }
-        foreach (var control in new UIElement[] { query, sources, searchButtons, message, results, applyOptions, compose, help }) content.Children.Add(control);
+        foreach (var control in new UIElement[] { query, sources, searchButtons, OnlineContentNotice(), message, applied, results, applyOptions, compose, help }) content.Children.Add(control);
         var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("在线音乐资料"), Content = scroll, PrimaryButtonText = L10n.T("填入所选资料"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false };
         var detachLayout = ConfigureOnlineDialogLayout(dialog, scroll);
-        results.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = results.SelectedItems.Count == 1 && ViewModel.HasSelection && !ViewModel.IsBusy;
+        results.SelectionChanged += (_, _) =>
+        {
+            ShowAppliedSources(applied, []);
+            dialog.IsPrimaryButtonEnabled = results.SelectedItems.Count == 1 && ViewModel.HasSelection && !ViewModel.IsBusy;
+        };
         compose.Click += (_, _) =>
         {
             if (ViewModel.IsBusy) return;
@@ -708,6 +713,7 @@ public sealed partial class MainWindow : Window
         async Task RunSearchAsync()
         {
             if (ViewModel.IsBusy) return;
+            ShowAppliedSources(applied, []);
             query.IsEnabled = search.IsEnabled = false;
             cancel.IsEnabled = true;
             dialog.IsPrimaryButtonEnabled = false;
@@ -728,11 +734,15 @@ public sealed partial class MainWindow : Window
             if (results.SelectedItem is not SearchResult result) { args.Cancel = true; return; }
             var deferral = args.GetDeferral();
             search.IsEnabled = false; cancel.IsEnabled = true;
-            await ViewModel.ApplySearchAsync(result, options, options.CombineSources);
+            ShowAppliedSources(applied, []);
+            IReadOnlyList<SourceAttribution.AppliedField> accepted = [];
+            await ViewModel.ApplySearchAsync(result, options, options.CombineSources, fields => accepted = fields);
             args.Cancel = true;
             message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
             if (!ViewModel.HasError)
             {
+                if (results.SelectedItems.Count == 1 && ReferenceEquals(results.SelectedItem, result))
+                    ShowAppliedSources(applied, accepted);
                 if (target == "lyrics") LyricsSection.StartBringIntoView();
                 else if (target == "cover") CoverSection.StartBringIntoView();
             }
@@ -821,6 +831,12 @@ public sealed partial class MainWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         buttons.Children.Add(preview); buttons.Children.Add(cancel);
         var list = new ListView { ItemsSource = ViewModel.Matches, SelectionMode = ListViewSelectionMode.Single };
+        var originalPage = new HyperlinkButton { Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
+        void UpdateMatchPage()
+        {
+            var selected = (list.SelectedItem as BatchMatch)?.Candidate;
+            UpdateOriginalPage(originalPage, selected?.Provider ?? "", selected?.SourcePage);
+        }
         void UpdateMatchesLayout()
         {
             list.Visibility = ViewModel.Matches.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -843,25 +859,30 @@ public sealed partial class MainWindow : Window
         {
             list.IsEnabled = false;
             alternatives.IsEnabled = false;
-            foreach (var item in new UIElement[] { note, list, alternatives }) content.Children.Add(item);
+            foreach (var item in new UIElement[] { note, list, originalPage, alternatives, OnlineContentNotice() }) content.Children.Add(item);
             ShowAgentReviewSurface("match", L10n.T("批量自动匹配"), content, () =>
             {
                 UpdateMatchesLayout();
                 list.SelectedItem = _agentFocusedMatch;
+                UpdateMatchPage();
                 alternatives.ItemsSource = _agentFocusedMatch?.Alternatives;
                 alternatives.SelectedItem = _agentFocusedMatch?.Alternatives.FirstOrDefault(item => item.Candidate == _agentFocusedMatch.Candidate);
                 alternatives.Visibility = _agentFocusedMatch?.Alternatives.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             });
             return;
         }
-        foreach (var control in new UIElement[] { note, sources, buttons, message, list, alternatives, applyOptions, combineSources }) content.Children.Add(control);
+        foreach (var control in new UIElement[] { note, sources, buttons, OnlineContentNotice(), message, list, originalPage, alternatives, applyOptions, combineSources }) content.Children.Add(control);
         var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = L10n.T("批量自动匹配"), Content = scroll, PrimaryButtonText = L10n.T("保存选中匹配"), SecondaryButtonText = L10n.T("单独编辑所选项"), CloseButtonText = L10n.T("关闭"), IsPrimaryButtonEnabled = false, IsSecondaryButtonEnabled = false };
         var detachLayout = ConfigureOnlineDialogLayout(dialog, scroll);
         void UpdateMatchSelection() => dialog.IsPrimaryButtonEnabled = ViewModel.IsIdle && _matchReviewWindow is null && ViewModel.Matches.Any(m => m.Selected && m.CanApply);
         var detachMatches = ObserveDialogItems(ViewModel.Matches,
-            (_, property) => { if (property is nameof(BatchMatch.Selected) or nameof(BatchMatch.CanApply)) UpdateMatchSelection(); },
-            () => { UpdateMatchesLayout(); UpdateMatchSelection(); });
+            (_, property) =>
+            {
+                if (property is nameof(BatchMatch.Selected) or nameof(BatchMatch.CanApply)) UpdateMatchSelection();
+                if (property == nameof(BatchMatch.Candidate)) UpdateMatchPage();
+            },
+            () => { UpdateMatchesLayout(); UpdateMatchSelection(); UpdateMatchPage(); });
         UpdateMatchSelection();
         async Task ReviewAsync(BatchMatch match)
         {
@@ -897,6 +918,7 @@ public sealed partial class MainWindow : Window
         AttachMatchReviewActions(list, ReviewAsync);
         list.SelectionChanged += (_, _) =>
         {
+            UpdateMatchPage();
             dialog.IsSecondaryButtonEnabled = list.SelectedItem is BatchMatch { Candidate: not null } && !ViewModel.IsBusy && _matchReviewWindow is null;
             restoringAlternative = true;
             if (list.SelectedItem is BatchMatch match)

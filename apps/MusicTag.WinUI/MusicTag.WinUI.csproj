@@ -29,6 +29,8 @@
     <EnableMsixTooling>false</EnableMsixTooling>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../COPYRIGHT.md" WithCulture="false" LogicalName="Riffden.COPYRIGHT.md" />
+    <EmbeddedResource Include="../../COPYRIGHT.en.md" WithCulture="false" LogicalName="Riffden.COPYRIGHT.en.md" />
     <EmbeddedResource Include="../../crates/music-tag-core/src/columns.json" WithCulture="false" LogicalName="Riffden.Columns.json" />
     <EmbeddedResource Include="L10n.en.json" WithCulture="false" LogicalName="MusicTag.WinUI.L10n.en.json" />
     <!-- WinUI and the SDK implicitly include image content. Register these

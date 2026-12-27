@@ -13,6 +13,7 @@ public sealed class MatchReviewTag : ObservableObject
     private bool _changed;
     public bool Changed { get => _changed; internal set => SetProperty(ref _changed, value); }
     public string WriteMode { get; init; } = "tag";
+    [JsonIgnore] public FieldCredit Credit { get; internal set; } = FieldCredit.Unknown;
 }
 
 public sealed class MatchReviewLyricLine
@@ -31,6 +32,7 @@ public sealed class MatchReviewSource : ObservableObject
     public string Label { get; init; } = "";
     public bool IsLocal { get; init; }
     public SearchResult? Candidate { get; init; }
+    [JsonIgnore] public FieldCredit Credit { get; internal set; } = FieldCredit.Unknown;
     private string _text = "";
     public string Text { get => _text; internal set => SetProperty(ref _text, value); }
     private bool _isLoaded;
@@ -62,6 +64,9 @@ public sealed class MatchReviewSession : ObservableObject
     public List<Picture> FinalPictures { get; init; } = [];
     public List<Picture> PreparedPictures { get; init; } = [];
     public List<OnlineExport> Exports { get; init; } = [];
+    [JsonIgnore] public FieldCredit CoverCredit { get; init; } = FieldCredit.Unknown;
+    [JsonIgnore] public bool EmbedsCover { get; init; }
+    [JsonIgnore] public FieldCredit CurrentLyricsCredit { get; private set; } = FieldCredit.Unknown;
     public ObservableCollection<string> Warnings { get; } = [];
     public ResettableRows<MatchReviewLyricLine> Rows { get; } = [];
     public ResettableRows<MatchReviewLyricLine> SourceRows { get; } = [];
@@ -70,19 +75,23 @@ public sealed class MatchReviewSession : ObservableObject
     private string _initialLyrics = "";
     private string _currentLyrics = "";
     private string[]? _preparedLyricValues;
-    private readonly List<string> _undo = [];
+    private FieldCredit _initialCredit = FieldCredit.Unknown;
+    private (string Text, FieldCredit Credit, bool Changed) _preparedTag = ("", FieldCredit.Unknown, false);
+    private bool _hadReviewedLyrics;
+    private readonly List<(string Text, FieldCredit Credit)> _undo = [];
     public string CurrentLyrics
     {
         get => _currentLyrics;
-        set
-        {
-            value ??= "";
-            if (_currentLyrics == value) return;
-            _undo.Add(_currentLyrics);
-            // Bound snapshots even when a large lyric is edited on every keystroke.
-            while (_undo.Count > 32 || _undo.Sum(text => (long)text.Length) > 4_194_304) _undo.RemoveAt(0);
-            SetLyrics(value);
-        }
+        set => EditLyrics(value, null);
+    }
+    internal void EditLyrics(string value, FieldCredit? excerpt)
+    {
+        value ??= "";
+        if (_currentLyrics == value) return;
+        _undo.Add((_currentLyrics, CurrentLyricsCredit));
+        // Bound snapshots even when a large lyric is edited on every keystroke.
+        while (_undo.Count > 32 || _undo.Sum(item => (long)item.Text.Length) > 4_194_304) _undo.RemoveAt(0);
+        SetLyrics(value, FieldCredit.Edited(excerpt));
     }
     public bool Dirty => CurrentLyrics != _initialLyrics;
     public bool LyricsChanged => Dirty;
@@ -102,28 +111,40 @@ public sealed class MatchReviewSession : ObservableObject
     }
     public string SourceLyrics => SelectedSource?.Text ?? "";
     public bool IsClosed { get; private set; }
-    internal void InitializeLyrics(string text)
+    private MatchReviewTag? LyricTag => TagComparisons.FirstOrDefault(item =>
+        item.Key.Equals("LYRICS", StringComparison.OrdinalIgnoreCase));
+
+    internal void InitializeLyrics(string text, FieldCredit credit)
     {
         _preparedLyricValues = FinalTags.TryGetValue("LYRICS", out var values) ? [.. values] : null;
+        if (LyricTag is { } row) _preparedTag = (row.FinalValue, row.Credit, row.Changed);
+        _hadReviewedLyrics = Match.ReviewedLyrics is not null;
+        _initialCredit = CurrentLyricsCredit = _hadReviewedLyrics ? FieldCredit.Edited() : credit;
         _initialLyrics = text; _currentLyrics = text; RefreshLyricComparison();
     }
     private void RefreshLyricComparison()
     {
-        // File-only output leaves the embedded tag unchanged. The editor to the
-        // right represents the lyric file in that mode.
+        // A sidecar can receive new lyrics while a nonempty tag is preserved,
+        // even in "both" mode. Only a manual override supersedes that policy.
         if (!Options.Field("LYRICS").WritesTag) return;
-        var row = TagComparisons.FirstOrDefault(item => item.Key.Equals("LYRICS", StringComparison.OrdinalIgnoreCase));
-        if (row is not null) { row.FinalValue = CurrentLyrics; row.Changed = row.OriginalValue != CurrentLyrics; }
-        if (!LyricsChanged && Match.ReviewedLyrics is null)
+        bool edited = LyricsChanged || _hadReviewedLyrics;
+        if (LyricTag is { } row)
+        {
+            row.FinalValue = edited ? CurrentLyrics : _preparedTag.Text;
+            row.Changed = edited ? row.OriginalValue != CurrentLyrics : _preparedTag.Changed;
+            row.Credit = edited ? CurrentLyricsCredit : _preparedTag.Credit;
+        }
+        if (!edited)
         {
             if (_preparedLyricValues is null) FinalTags.Remove("LYRICS"); else FinalTags["LYRICS"] = [.. _preparedLyricValues];
         }
         else if (CurrentLyrics.Length == 0) FinalTags.Remove("LYRICS");
         else FinalTags["LYRICS"] = [CurrentLyrics];
     }
-    private void SetLyrics(string text)
+    private void SetLyrics(string text, FieldCredit credit)
     {
         _currentLyrics = text;
+        CurrentLyricsCredit = Dirty ? credit : _initialCredit;
         TextRevision++;
         RefreshLyricComparison();
         // A previous timeline must never identify rows in newly edited text.
@@ -134,7 +155,7 @@ public sealed class MatchReviewSession : ObservableObject
     public void UndoLyrics()
     {
         if (_undo.Count == 0) return;
-        string previous = _undo[^1]; _undo.RemoveAt(_undo.Count - 1); SetLyrics(previous);
+        var previous = _undo[^1]; _undo.RemoveAt(_undo.Count - 1); SetLyrics(previous.Text, previous.Credit);
     }
     internal void SourceLoaded() => OnPropertyChanged(nameof(SourceLyrics));
     internal void RefreshValidity() => OnPropertyChanged(nameof(CanCommit));

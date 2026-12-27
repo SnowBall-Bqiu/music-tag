@@ -119,6 +119,7 @@ jobs:
           tar -xzf MusicTag-Linux-x64.tar.gz -C ../unpacked
           cli=../unpacked/MusicTag-Linux-x64/music-tag-cli
           python3 ../../scripts/update-capabilities.py "$cli" --check
+          python3 ../../scripts/test-terminal-notice.py "$cli"
           python3 -m pip install --no-deps --only-binary=:all: mutagen==1.47.0
           tar -xzf ../downloads/taglib-2.3.2.tar.gz -C ../unpacked taglib-2.3.2/tests/data
           python3 ../../scripts/test-formats.py "$cli" ../unpacked/taglib-2.3.2/tests/data ../../crates/music-tag-taglib/tests/fixtures/synthetic.tak --independent

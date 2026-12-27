@@ -1,5 +1,9 @@
 # Riffden CLI 和 Agent Skill 使用说明
 
+## 使用前告知
+
+AI 在每个新任务首次调用前，须用用户的语言说明 Riffden 独立于各音乐平台、第三方内容权利归属、按授权和平台条款使用，以及本次联网范围和版权投诉邮箱 [report@bqiu.net](mailto:report@bqiu.net)。具体话术见 [Skill 说明](../SKILL.md#使用前先告知用户)。仅在本地操作时不发送联网请求。首次交互使用时会直接展示版权声明。由用户本人滚到末尾或在终端翻至末页后作出选择，AI 不代为操作。用户取消或关闭时停止该流程。保存选择后不再弹窗，AI 的使用前告知仍照常执行。仅使用本地功能的选择按数据目录保存，AI 不得替用户更改。详见发行目录中的 `COPYRIGHT.md`、`COPYRIGHT.en.md` 和 `PRIVACY.md`。
+
 ## Linux x64
 
 解压后在包含 `music-tag-cli` 和 `libmusic_tag_native.so` 的目录运行。默认使用独立模式，程序目录只读时指定可写数据目录。保持所有调用使用同一个目录。

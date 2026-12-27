@@ -1,6 +1,6 @@
 # Optional Windows desktop test. Run after publishing the Windows x64 portable build.
 [CmdletBinding()]
-param([string]$PackageDirectory, [switch]$Explorer, [switch]$Extended, [switch]$Recycle, [switch]$Platform)
+param([string]$PackageDirectory, [switch]$Explorer, [switch]$Extended, [switch]$Recycle, [switch]$Platform, [switch]$NoticeOnly)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -34,7 +34,8 @@ function Copy-RiffdenRuntime {
     $files = Get-ChildItem -LiteralPath $package -File | Where-Object {
         $_.Extension -in '.dll', '.winmd', '.pri', '.xbf' -or
         $_.Name -in 'MusicTag.WinUI.exe', 'music-tag-cli.exe', 'MusicTag.WinUI.deps.json',
-            'MusicTag.WinUI.runtimeconfig.json', 'WindowsAppRuntime.png' -or
+            'MusicTag.WinUI.runtimeconfig.json', 'WindowsAppRuntime.png',
+            'COPYRIGHT.md','COPYRIGHT.en.md','PRIVACY.md','LICENSE','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.txt' -or
         $_.Name -like 'workloads*.json'
     }
     foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination $run }
@@ -218,6 +219,161 @@ function Test-RiffdenRename {
     }
     $null = Invoke-RiffdenCheck @('task', 'end', $task)
     Write-Host 'PASS desktop rename and batch undo update the live list and sidecars'
+}
+
+function Invoke-RiffdenTestNotice {
+    param([ValidateSet('Confirm','Exit','Close','Local')][string]$Choice)
+    # Never target an installed application. Only exercise the fresh isolated fixture.
+    if ($runName -notmatch '^cli-desktop-[a-f0-9]{32}$' -or $run -ne (Join-Path $build $runName) -or
+        $gui -ne (Join-Path $run 'MusicTag.WinUI.exe')) {
+        throw 'Unexpected notice test process'
+    }
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $property = [System.Windows.Automation.AutomationElement]::AutomationIdProperty
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $confirm = $null
+    do {
+        Start-Sleep -Milliseconds 150
+        $desktop.Refresh()
+        if ($desktop.HasExited) { throw "Desktop exited before confirmation ($($desktop.ExitCode))" }
+        if ($desktop.MainWindowHandle -eq [IntPtr]::Zero -or $null -eq $desktop.MainModule) { continue }
+        if ($desktop.MainModule.FileName -ne $gui) { throw 'Notice belongs to another program' }
+        $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
+        if (!$dialog -or $dialog.Current.ProcessId -ne $desktop.Id) { throw 'Unexpected notice window' }
+        $confirm = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeConfirm'))
+        if ($confirm -and !$confirm.Current.IsOffscreen) { break }
+    } while ($timer.Elapsed.TotalSeconds -lt 25)
+    if (!$confirm -or $confirm.Current.IsOffscreen) { throw 'Usage notice did not appear' }
+    $exitButton = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeExit'))
+    $contact = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeContact'))
+    if (!$exitButton -or $exitButton.Current.IsOffscreen -or !$contact -or $contact.Current.Name -notlike '*report@bqiu.net*') {
+        throw 'Usage notice is missing the exit option or copyright contact'
+    }
+    if ((Invoke-RiffdenCheck @('desktop','instances')).instances.Count -ne 0) { throw 'Desktop available before confirmation' }
+    $localButton = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeLocal'))
+    $scroll = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeScroll'))
+    $first = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeFirstLine'))
+    $last = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeLastLine'))
+    if (!$first -or $first.Current.IsOffscreen -or $first.Current.Name -notlike '*Riffden*' -or !$last -or
+        $last.Current.Name -notlike '*API*' -or !$scroll -or $scroll.Current.ProcessId -ne $desktop.Id) {
+        throw 'Complete copyright notice was not displayed inline'
+    }
+    if ($Choice -eq 'Confirm' -and $NoticeOnly -and $first.Current.Name -notlike '*third-party content notice*') {
+        throw 'Expected English copyright notice'
+    }
+    if (!$localButton -or $localButton.Current.IsOffscreen -or $localButton.Current.IsEnabled -or
+        $confirm.Current.IsEnabled -or !$exitButton.Current.IsEnabled) {
+        throw 'Both choices must start disabled, with exit available'
+    }
+    $pattern = $scroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    if (!$pattern.Current.VerticallyScrollable -or $pattern.Current.VerticalScrollPercent -gt 0.1) {
+        throw 'The notice must open at the beginning of the full statement'
+    }
+    if ($Choice -ne 'Exit') {
+        $pattern.SetScrollPercent(-1,45)
+        $timer.Restart()
+        while ($pattern.Current.VerticalScrollPercent -lt 43 -and $timer.ElapsedMilliseconds -lt 6000) {
+            Start-Sleep -Milliseconds 80
+        }
+        if ([Math]::Abs($pattern.Current.VerticalScrollPercent - 45) -gt 2 -or
+            $confirm.Current.IsEnabled -or $localButton.Current.IsEnabled -or !$exitButton.Current.IsEnabled) {
+            throw 'Partial scroll must leave both choices disabled'
+        }
+    }
+    if ($Choice -in 'Local','Confirm') {
+        $pattern.SetScrollPercent(-1,99)
+        $timer.Restart()
+        while ($pattern.Current.VerticalScrollPercent -lt 98.8 -and $timer.ElapsedMilliseconds -lt 6000) {
+            Start-Sleep -Milliseconds 80
+        }
+        if ([Math]::Abs($pattern.Current.VerticalScrollPercent - 99) -gt 0.2 -or
+            $confirm.Current.IsEnabled -or $localButton.Current.IsEnabled) {
+            throw 'Reaching 99 percent is not the end of the copyright notice'
+        }
+        $pattern.SetScrollPercent(-1,100)
+        $timer.Restart()
+        do {
+            Start-Sleep -Milliseconds 80
+            if ($confirm.Current.IsEnabled -and $localButton.Current.IsEnabled) { break }
+        } while ($timer.ElapsedMilliseconds -lt 6000)
+        if ($pattern.Current.VerticalScrollPercent -lt 99.9 -or $last.Current.IsOffscreen -or
+            !$confirm.Current.IsEnabled -or !$localButton.Current.IsEnabled) {
+            throw "Both choices should be enabled at the last line, percent=$($pattern.Current.VerticalScrollPercent)"
+        }
+        if ((Invoke-RiffdenCheck @('desktop','instances')).instances.Count -ne 0) {
+            throw 'Scrolling alone started the desktop'
+        }
+        if ($Choice -eq 'Local' -and ((Test-Path -LiteralPath "$run/MusicTag.settings.json") -or (Test-Path -LiteralPath "$run/MusicTag.db"))) {
+            throw 'Scrolling alone created user data'
+        }
+        if ($Choice -eq 'Confirm' -and (Get-Content -Raw -Encoding utf8 -LiteralPath "$run/MusicTag.settings.json" | ConvertFrom-Json).network_choice -ne 'ask') {
+            throw 'Scrolling alone changed the stored preference'
+        }
+        Write-Host "PASS inline copyright scroll locks both choices until the last line without accepting ($Choice)"
+    }
+    if ($Choice -eq 'Close') {
+        if (!$desktop.CloseMainWindow()) { throw 'Cannot close usage notice' }
+    } else {
+        $button = if ($Choice -eq 'Confirm') { $confirm } elseif ($Choice -eq 'Local') { $localButton } else { $exitButton }
+        if ($button.Current.ProcessId -ne $desktop.Id) { throw 'Unexpected notice target' }
+        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+    if ($Choice -in 'Exit','Close') {
+        if (!$desktop.WaitForExit(12000) -or $desktop.ExitCode) { throw 'Declined usage notice did not exit cleanly' }
+        if ((Test-Path -LiteralPath "$run/MusicTag.db") -or (Test-Path -LiteralPath "$run/MusicTag.settings.json") -or
+            (Get-FileHash -LiteralPath $track).Hash -ne $original) { throw 'Declining notice changed application or audio data' }
+    }
+    Write-Host "PASS usage notice $Choice, contact visible and desktop unavailable before consent"
+}
+
+function Wait-RiffdenConfirmedDesktop {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($desktop.HasExited) { throw "Test desktop exited with code $($desktop.ExitCode)" }
+        $instances = (Invoke-RiffdenCheck @('desktop', 'instances')).instances
+        if ($instances.Count -gt 0) { break }
+        Start-Sleep -Milliseconds 200
+    } while ($timer.Elapsed.TotalSeconds -lt 30)
+    if ($instances.Count -ne 1 -or $instances[0].pid -ne $desktop.Id) { throw 'Isolated desktop was not discovered.' }
+    $null = Wait-RiffdenFiles @($track)
+}
+
+function Test-RiffdenLocalMode {
+    Wait-RiffdenConfirmedDesktop
+    $settings = Invoke-RiffdenCheck @('settings','get')
+    if ($settings.network_choice -ne 'local') { throw 'Local-only choice not stored' }
+    $refused = Invoke-RiffdenCheck @('update','check') -FullResponse
+    if ($refused.ok -or $refused.error.code -ne 'local_only') { throw 'Local-only mode did not block updates' }
+    $desktop.Refresh()
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
+    if ($window.Current.ProcessId -ne $desktop.Id -or $desktop.MainModule.FileName -ne $gui) { throw 'Unexpected about window' }
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $id = [System.Windows.Automation.AutomationElement]::AutomationIdProperty
+    function Find-RiffdenAboutControl([string]$Name) {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $item = $window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($id,$Name))
+            if ($item -and $item.Current.ProcessId -eq $desktop.Id) { return $item }
+            Start-Sleep -Milliseconds 150
+        } while ($timer.Elapsed.TotalSeconds -lt 10)
+        throw "Missing about control $Name"
+    }
+    $about = Find-RiffdenAboutControl 'RiffdenAbout'
+    $about.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $toggle = Find-RiffdenAboutControl 'AboutNetworkChoice'
+    $pattern = $toggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($pattern.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) { throw 'Wrong initial network choice' }
+    $pattern.Toggle()
+    $save = Find-RiffdenAboutControl 'PrimaryButton'
+    $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 200
+        $saved = Get-Content -Raw -Encoding utf8 -LiteralPath "$run/MusicTag.settings.json" | ConvertFrom-Json
+    } until ($saved.network_choice -eq 'online' -or $timer.Elapsed.TotalSeconds -gt 10)
+    if ($saved.network_choice -ne 'online') { throw 'Network preference was not changed in About' }
+    Write-Host 'PASS local-only mode blocks updates and About changes the selection'
 }
 
 function Test-RiffdenCancelButton {
@@ -405,16 +561,52 @@ try {
     $originalTak = (Get-FileHash -LiteralPath $tak).Hash
     $gui = Join-Path $run 'MusicTag.WinUI.exe'
     $launchName = '"' + [IO.Path]::GetFileName($track) + '"'
+    foreach ($choice in 'Exit','Close') {
+        $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
+        Invoke-RiffdenTestNotice $choice
+        $desktop.Dispose()
+        $desktop = $null
+    }
     $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        if ($desktop.HasExited) { throw "Test desktop exited with code $($desktop.ExitCode)" }
-        $instances = (Invoke-RiffdenCheck @('desktop', 'instances')).instances
-        if ($instances.Count -gt 0) { break }
-        Start-Sleep -Milliseconds 200
-    } while ($timer.Elapsed.TotalSeconds -lt 30)
-    if ($instances.Count -ne 1 -or $instances[0].pid -ne $desktop.Id) { throw 'Isolated desktop was not discovered.' }
-    $null = Wait-RiffdenFiles @($track)
+    Invoke-RiffdenTestNotice Local
+    Wait-RiffdenConfirmedDesktop
+    $desktop.Refresh()
+    if (!$desktop.CloseMainWindow() -or !$desktop.WaitForExit(12000) -or $desktop.ExitCode) { throw 'Cannot close first local session' }
+    $desktop.Dispose()
+    $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
+    Test-RiffdenLocalMode
+    Write-Host 'PASS local preference skips repeat notice after restart'
+    $desktop.Refresh()
+    if (!$desktop.CloseMainWindow() -or !$desktop.WaitForExit(12000) -or $desktop.ExitCode) { throw 'Cannot close local mode test' }
+    $desktop.Dispose()
+    $desktop = $null
+    $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
+    Wait-RiffdenConfirmedDesktop
+    Write-Host 'PASS saved choice skips repeat notice after restart'
+    $desktop.Refresh()
+    if (!$desktop.CloseMainWindow() -or !$desktop.WaitForExit(12000) -or $desktop.ExitCode) { throw 'Cannot close persistence test' }
+    $desktop.Dispose()
+    $desktop = $null
+    $reset = Join-Path $run 'reset-notice.json'
+    $settingsToReset = @{network_choice='ask'}
+    if ($NoticeOnly) { $settingsToReset.language = 'en-US' }
+    [IO.File]::WriteAllText($reset,(@{settings=$settingsToReset} | ConvertTo-Json -Compress))
+    $null = Invoke-RiffdenCheck @('--mode','headless','settings','set','--input',$reset) -ExpectedMode headless
+    $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
+    Invoke-RiffdenTestNotice Confirm
+    Wait-RiffdenConfirmedDesktop
+    if ((Invoke-RiffdenCheck @('settings','get')).network_choice -ne 'online') { throw 'Online choice not stored' }
+    if ($NoticeOnly) {
+        $desktop.Refresh()
+        if (!$desktop.CloseMainWindow() -or !$desktop.WaitForExit(12000) -or $desktop.ExitCode) { throw 'Cannot close confirmed session' }
+        $desktop.Dispose()
+        $desktop = Start-Process -FilePath $gui -ArgumentList $launchName -WorkingDirectory $run -WindowStyle Hidden -PassThru
+        Wait-RiffdenConfirmedDesktop
+        Write-Host 'PASS explicit confirmation skips the notice on the next launch'
+        $completed = $true
+        Write-Host 'PASS usage notice confirmed, desktop discovered and launch file loaded'
+        return
+    }
     if ($Extended) { . (Join-Path $PSScriptRoot 'test-desktop-restart.ps1')
         if ($Platform) { . (Join-Path $PSScriptRoot 'test-desktop-screens.ps1') }
         . (Join-Path $PSScriptRoot 'test-desktop-input.ps1')

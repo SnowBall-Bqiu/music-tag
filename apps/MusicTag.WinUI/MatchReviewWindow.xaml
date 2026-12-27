@@ -62,14 +62,20 @@
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="0"/></Grid.RowDefinitions>
                     <Grid x:Name="TimelinePane" RowSpacing="6">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                        <TextBlock local:L10n.Text="当前歌词 · 可多选时间段" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <StackPanel Spacing="2">
+                            <TextBlock local:L10n.Text="当前歌词 · 可多选时间段" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="CurrentLyricOrigin" TextWrapping="Wrap" FontSize="12"/>
+                        </StackPanel>
                         <ListView x:Name="TimelineList" Grid.Row="1" SelectionMode="Multiple" ItemTemplate="{StaticResource PlaybackLineTemplate}" SelectionChanged="OnTimelineSelectionChanged" DoubleTapped="OnTimelineDoubleTapped" HorizontalContentAlignment="Stretch">
                             <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/></Style></ListView.ItemContainerStyle>
                         </ListView>
                     </Grid>
                     <Grid x:Name="SourcePane" Grid.Column="1" RowSpacing="6">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                        <TextBlock local:L10n.Text="所选来源歌词对照" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <StackPanel Spacing="2">
+                            <TextBlock local:L10n.Text="所选来源歌词对照" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="ComparisonLyricOrigin" TextWrapping="Wrap" FontSize="12"/>
+                        </StackPanel>
                         <TextBox x:Name="SourceLyricsPreview" Grid.Row="1" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Visible" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Text="{Binding SourceLyrics, Mode=OneWay}"/>
                     </Grid>
                 </Grid>

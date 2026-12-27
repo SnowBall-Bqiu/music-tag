@@ -1,13 +1,66 @@
 using System.Collections.ObjectModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Markup;
 
 namespace MusicTag.WinUI;
 
+internal static class FieldCreditView
+{
+    internal static void Set(TextBlock target, FieldCredit credit, string? context = null)
+    {
+        // Repeated lyric edits keep the same controls and current keyboard focus.
+        // Uri.Equals ignores the fragment, which can identify the song.
+        string current = string.Concat(context, "\n", credit.Text, "\n", credit.Page?.AbsoluteUri);
+        if (target.Tag is string previous && previous == current) return;
+        target.Tag = current;
+        target.Inlines.Clear();
+        if (!string.IsNullOrEmpty(context)) target.Inlines.Add(new Run { Text = context + " · " });
+        var text = new Run { Text = credit.Text };
+        if (credit.Page is { } page)
+        {
+            var link = new Hyperlink { NavigateUri = page };
+            link.Inlines.Add(text);
+            target.Inlines.Add(link);
+        }
+        else target.Inlines.Add(text);
+        ToolTipService.SetToolTip(target, credit.CanOpen ? credit.PageLabel : credit.Text);
+    }
+}
+
 public sealed partial class MainWindow
 {
     private async void OnComposeSources(object sender, RoutedEventArgs e) => await ShowSourceCompositionAsync(null);
+
+    private static DataTemplate CompositionTemplate(bool candidate, bool readOnly)
+    {
+        // Only constant markup is interpolated. Values and validated pages
+        // arrive through bindings even when a candidate was supplied by a caller.
+        string details = candidate
+            ? "<TextBlock Text='{Binding Display}' TextWrapping='Wrap'/><TextBlock Text='{Binding ScoreDisplay}' FontSize='11' Opacity='0.7' TextWrapping='Wrap'/>"
+            : "<TextBlock Text='{Binding Label}' FontWeight='SemiBold'/><TextBlock Text='{Binding Display}' MaxHeight='100' TextWrapping='Wrap'/>";
+        string editable = readOnly ? "False" : "True";
+        return (DataTemplate)XamlReader.Load($$"""
+            <DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'>
+              <Grid ColumnSpacing='8' Padding='2,5'>
+                <Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions>
+                <CheckBox IsChecked='{Binding Selected,Mode=TwoWay}' IsEnabled='{{editable}}'/>
+                <StackPanel Grid.Column='1' Spacing='2'>
+                  {{details}}
+                  <Grid ColumnSpacing='8'>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width='*'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>
+                    <TextBlock Text='{Binding SourceDisplay}' FontSize='12' TextWrapping='Wrap' VerticalAlignment='Center'/>
+                    <HyperlinkButton Grid.Column='1' NavigateUri='{Binding Credit.Page}'
+                                     IsEnabled='{Binding Credit.CanOpen}' MinHeight='24' Padding='2,1'>
+                      <TextBlock Text='{Binding Credit.PageLabel}' FontSize='12' TextWrapping='Wrap' MaxWidth='150'/>
+                    </HyperlinkButton>
+                  </Grid>
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+            """);
+    }
 
     private async Task ShowSourceCompositionAsync(SearchResult[]? selected, bool agent = false)
     {
@@ -21,15 +74,15 @@ public sealed partial class MainWindow
         var manual = new Button { Content = L10n.T("组合勾选候选") };
         var cancel = new Button { Content = L10n.T("取消任务"), IsEnabled = false };
         var actions = CreateWrappingDialogOptions([automatic, manual, cancel, lyrics, cover]);
-        var candidates = new ListView { ItemsSource = ViewModel.SourceMergeCandidates, Height = 150 };
-        candidates.ItemTemplate = (DataTemplate)XamlReader.Load("<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid ColumnSpacing='8' Padding='2,5'><Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions><CheckBox IsChecked='{Binding Selected,Mode=TwoWay}'/><StackPanel Grid.Column='1'><TextBlock Text='{Binding Display}' TextWrapping='Wrap'/><TextBlock Text='{Binding ScoreDisplay}' FontSize='11' Opacity='0.7' TextWrapping='Wrap'/></StackPanel></Grid></DataTemplate>");
-        var rows = new ListView { ItemsSource = ViewModel.SourceMergeRows, Height = 230 };
-        rows.ItemTemplate = (DataTemplate)XamlReader.Load("<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid Padding='2,5' ColumnSpacing='8'><Grid.ColumnDefinitions><ColumnDefinition Width='Auto'/><ColumnDefinition Width='*'/></Grid.ColumnDefinitions><CheckBox IsChecked='{Binding Selected,Mode=TwoWay}'/><StackPanel Grid.Column='1'><TextBlock Text='{Binding Label}' FontWeight='SemiBold'/><TextBlock Text='{Binding Display}' MaxHeight='100' TextWrapping='Wrap'/><TextBlock Text='{Binding SourceDisplay}' FontSize='11' Opacity='0.7' TextWrapping='Wrap'/></StackPanel></Grid></DataTemplate>");
+        var candidates = new ListView { ItemsSource = ViewModel.SourceMergeCandidates, Height = 150, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            SelectionMode = ListViewSelectionMode.None, ItemTemplate = CompositionTemplate(true, agent) };
+        var rows = new ListView { ItemsSource = ViewModel.SourceMergeRows, Height = 230, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            SelectionMode = ListViewSelectionMode.None, ItemTemplate = CompositionTemplate(false, agent) };
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 720, IsTextSelectionEnabled = true };
         var content = new StackPanel { Spacing = 10, MinWidth = 0 };
         if (agent)
         {
-            candidates.IsEnabled = rows.IsEnabled = false;
+            // The agent owns the checkboxes, but a user can still inspect a source.
             content.Children.Add(candidates);
             content.Children.Add(rows);
             ShowAgentReviewSurface("compose", L10n.T("多来源字段组合"), content, () =>

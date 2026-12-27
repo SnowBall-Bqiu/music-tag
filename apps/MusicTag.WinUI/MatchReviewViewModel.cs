@@ -62,30 +62,42 @@ public sealed partial class MainViewModel
                 combine_sources = combineSources
             });
             if (!Current() || preview.Cancelled) return;
+            var records = new[] { candidate }.Concat(match.Alternatives.Select(item => item.Candidate))
+                .DistinctBy(item => (item.Provider, item.Id)).ToArray();
+            FieldCredit Origin(string key) => preview.FieldSources is { } origins
+                && origins.TryGetValue(key.ToUpperInvariant(), out var entry)
+                ? FieldCredit.ForField(entry, records, key == "COVER") : FieldCredit.Unknown;
+            var tagCredits = new Dictionary<string, FieldCredit>(StringComparer.OrdinalIgnoreCase);
             var finalTags = new Dictionary<string, string[]>(original.Tags, StringComparer.OrdinalIgnoreCase);
             foreach (var pair in preview.Updates)
             {
                 var option = configuration.Fields.FirstOrDefault(field => field.Key.Equals(pair.Key, StringComparison.OrdinalIgnoreCase));
                 if (option?.WritesTag != true || (!option.Overwrite && existing.TryGetValue(pair.Key, out var old) && old.Any(v => !string.IsNullOrWhiteSpace(v)))) continue;
                 finalTags[pair.Key] = [.. pair.Value];
+                tagCredits[pair.Key] = Origin(pair.Key);
             }
             var cover = configuration.Field("COVER");
             var finalPictures = ReviewClone(original.Pictures);
-            if (cover.WritesTag && preview.Pictures is { Count: > 0 } && (cover.Overwrite || original.Pictures.Count == 0))
+            bool embedsCover = cover.WritesTag && preview.Pictures is { Count: > 0 } && (cover.Overwrite || original.Pictures.Count == 0);
+            if (embedsCover)
             {
                 int front = finalPictures.FindIndex(p => p.PictureType == 3);
                 if (front < 0 && finalPictures.Count > 0 && original.Format.ToUpperInvariant() is "MP4" or "M4A") front = 0;
                 if (front >= 0) finalPictures.RemoveAt(front);
-                finalPictures.InsertRange(0, ReviewClone(preview.Pictures));
+                finalPictures.InsertRange(0, ReviewClone(preview.Pictures!));
             }
             var exports = ReviewClone(preview.Exports.Where(export => configuration.Fields.Any(field => field.Key == export.Field && field.WritesFile)).ToList());
-            string finalLyrics = exports.FirstOrDefault(export => export.Field == "LYRICS")?.Text ?? ReviewLyrics(finalTags);
+            var preparedPictures = embedsCover ? ReviewClone(preview.Pictures!)
+                : exports.Where(item => item.Field == "COVER" && item.Picture is not null).Select(item => ReviewClone(item.Picture!)).ToList();
+            string? exportedLyrics = exports.FirstOrDefault(export => export.Field == "LYRICS")?.Text;
+            string finalLyrics = exportedLyrics ?? ReviewLyrics(finalTags);
             var comparisons = original.Tags.Keys.Union(finalTags.Keys, StringComparer.OrdinalIgnoreCase).Union(["LYRICS"], StringComparer.OrdinalIgnoreCase).OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
                 .Select(key => new MatchReviewTag
                 {
                     Key = key, OriginalValue = string.Join(key.Equals("LYRICS", StringComparison.OrdinalIgnoreCase) ? Environment.NewLine : "; ", original.Tags.GetValueOrDefault(key) ?? []),
                     FinalValue = string.Join(key.Equals("LYRICS", StringComparison.OrdinalIgnoreCase) ? Environment.NewLine : "; ", finalTags.GetValueOrDefault(key) ?? []),
                     Changed = !(original.Tags.GetValueOrDefault(key) ?? []).SequenceEqual(finalTags.GetValueOrDefault(key) ?? []),
+                    Credit = tagCredits.TryGetValue(key, out var credit) ? credit : FieldCredit.Local(original.Tags.ContainsKey(key)),
                     WriteMode = configuration.Fields.FirstOrDefault(field => field.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.WriteMode ?? "tag"
                 }).ToList();
             var session = new MatchReviewSession
@@ -95,18 +107,25 @@ public sealed partial class MainViewModel
                 SourceOptions = options, OptionsSnapshot = optionsKey,
                 CombineSources = combineSources,
                 Original = original, Options = configuration, FinalTags = finalTags, TagComparisons = comparisons,
-                FinalPictures = finalPictures, PreparedPictures = ReviewClone(preview.Pictures ?? exports.Where(item => item.Field == "COVER" && item.Picture is not null).Select(item => item.Picture!).ToList()),
+                FinalPictures = finalPictures, PreparedPictures = preparedPictures, EmbedsCover = embedsCover,
+                CoverCredit = preparedPictures.Count > 0 ? Origin("COVER") : FieldCredit.Local(finalPictures.Count > 0),
                 Exports = exports, FinalLyrics = finalLyrics
             };
             session.IsCurrent = () => ReviewIsCurrent(session);
-            session.InitializeLyrics(match.ReviewedLyrics ?? finalLyrics);
+            // The core chooses a complete rendition (including any translation)
+            // before recording the field's actual origin. Do not infer it from
+            // the selected song or the independent comparison lyric selector.
+            session.InitializeLyrics(match.ReviewedLyrics ?? finalLyrics, exportedLyrics is not null
+                ? Origin("LYRICS") : comparisons.Single(row => row.Key.Equals("LYRICS", StringComparison.OrdinalIgnoreCase)).Credit);
             foreach (string warning in original.Warnings.Concat(preview.Warnings).Distinct()) session.Warnings.Add(warning);
-            session.Sources.Add(new MatchReviewSource { Label = L10n.T("本地原歌词"), IsLocal = true, IsLoaded = true, Text = ReviewLyrics(original.Tags) });
-            foreach (var source in new[] { candidate }.Concat(match.Alternatives.Select(item => item.Candidate)).DistinctBy(item => (item.Provider, item.Id)))
+            string localLyrics = ReviewLyrics(original.Tags);
+            session.Sources.Add(new MatchReviewSource { Label = L10n.T("本地原歌词"), IsLocal = true, IsLoaded = true,
+                Credit = FieldCredit.Local(localLyrics.Length > 0), Text = localLyrics });
+            foreach (var source in records)
             {
                 bool hasSuppliedLyrics = useSuppliedLyrics && !string.IsNullOrWhiteSpace(source.Lyrics);
                 session.Sources.Add(new MatchReviewSource { Label = $"{source.Title} · {source.Subtitle}", Candidate = ReviewClone(source),
-                    IsLoaded = hasSuppliedLyrics, Text = hasSuppliedLyrics ? source.Lyrics! : "" });
+                    Credit = FieldCredit.ForRecord(source), IsLoaded = hasSuppliedLyrics, Text = hasSuppliedLyrics ? source.Lyrics! : "" });
             }
             session.SelectedSource = session.Sources[0];
             await FillReviewTimelineAsync(session, source: false);
@@ -184,6 +203,12 @@ public sealed partial class MainViewModel
             {
                 var detail = await _core.ExecuteAsync<SearchResult>("fetch_details", new { provider = candidate.Provider, id = candidate.Id, include_lyrics = true });
                 if (_cancelRequested || !ReviewIsCurrent(session) || session.SourceRevision != revision || session.SelectedSource != source) return;
+                if ((!string.IsNullOrEmpty(detail.Provider) && detail.Provider != candidate.Provider)
+                    || (!string.IsNullOrEmpty(detail.Id) && detail.Id != candidate.Id))
+                    throw new InvalidOperationException(L10n.T("返回的歌词与所选记录不匹配。"));
+                if (detail.Lyrics is not null && detail.Provider == candidate.Provider && detail.Id == candidate.Id
+                    && !string.IsNullOrWhiteSpace(detail.Url))
+                    source.Credit = FieldCredit.ForRecord(detail);
                 source.Text = detail.Lyrics ?? candidate.Lyrics ?? "";
                 source.Warnings = detail.Warnings;
                 source.IsLoaded = true;
@@ -205,10 +230,11 @@ public sealed partial class MainViewModel
             if (!ReviewIsCurrent(session)) throw new InvalidOperationException("所选匹配项已变化，请重新打开复核。");
             if (selectedIndices.Count == 0) throw new InvalidOperationException("请先选择要替换的歌词行。");
             int revision = session.TextRevision;
+            var excerpt = session.SelectedSource is { IsLoaded: true } source && source.Text == sourceText ? source.Credit : null;
             var result = await _core.ExecuteAsync<MatchReviewReplacement>("lyrics_replace_lines", new { target = session.CurrentLyrics, source = sourceText, selected_indices = selectedIndices.Distinct().ToArray() });
             if (_cancelRequested || !ReviewIsCurrent(session) || session.TextRevision != revision) return;
             if (result.ReplacedCount == 0) return;
-            session.CurrentLyrics = result.Text;
+            session.EditLyrics(result.Text, excerpt);
             foreach (string warning in result.Warnings) if (!session.Warnings.Contains(warning)) session.Warnings.Add(warning);
             await FillReviewTimelineAsync(session, source: false);
             replaced = !_cancelRequested && ReviewIsCurrent(session);

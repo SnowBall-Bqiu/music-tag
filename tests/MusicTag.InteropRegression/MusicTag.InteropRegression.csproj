@@ -12,5 +12,6 @@
   <ItemGroup>
     <Compile Include="../MusicTag.ImportRegression/PlatformStubs.cs" Link="PlatformStubs.cs" />
     <Compile Include="../../apps/MusicTag.WinUI/CoreClient.cs" Link="Production/CoreClient.cs" />
+    <Compile Include="../../apps/MusicTag.WinUI/SourceAttribution.cs" Link="Production/SourceAttribution.cs" />
   </ItemGroup>
 </Project>

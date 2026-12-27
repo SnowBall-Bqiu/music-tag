@@ -78,6 +78,7 @@ public sealed partial class MatchReviewWindow : Window
         _syncingSource = false;
         RebuildRows();
         RebuildTagComparisons();
+        RefreshLyricOrigins();
         ShowWarnings();
         if (!_session.Options.Field("LYRICS").Enabled)
             ShowMessage(L10n.T("当前配置未启用歌词，仍可播放、查看并确认关闭；若要暂存人工修改，请先启用歌词。"), InfoBarSeverity.Warning);
@@ -317,14 +318,17 @@ public sealed partial class MatchReviewWindow : Window
         {
             _syncingSource = true; SourceSelector.SelectedItem = _session.SelectedSource; _syncingSource = false;
         }
+        if (e.PropertyName == nameof(MatchReviewSession.SourceLyrics)) RefreshLyricOrigins();
         if (e.PropertyName == nameof(MatchReviewSession.CurrentLyrics))
         {
             // Rust row indices belong to one exact draft; do not carry a selection into edited text.
             TimelineList.SelectedItems.Clear();
+            RefreshLyricOrigins();
             if (_lyricsComparison is { } row)
             {
-                row.Value.Text = string.IsNullOrEmpty(_session.CurrentLyrics) ? "—" : _session.CurrentLyrics;
-                row.Border.Background = row.Original == _session.CurrentLyrics ? _unchanged : _changed;
+                row.Value.Text = string.IsNullOrEmpty(row.Tag.FinalValue) ? "—" : row.Tag.FinalValue;
+                row.Border.Background = row.Tag.Changed ? _changed : _unchanged;
+                FieldCreditView.Set(row.Source, row.Tag.Credit, L10n.T("待暂存值"));
             }
         }
         UpdateActions();
@@ -351,7 +355,14 @@ public sealed partial class MatchReviewWindow : Window
 
     private readonly SolidColorBrush _changed = new(Windows.UI.Color.FromArgb(22, 0, 120, 212));
     private readonly SolidColorBrush _unchanged = new(Colors.Transparent);
-    private (TextBlock Value, Border Border, string Original)? _lyricsComparison;
+    private (MatchReviewTag Tag, TextBlock Value, Border Border, TextBlock Source)? _lyricsComparison;
+
+    private void RefreshLyricOrigins()
+    {
+        bool sidecar = _session.Exports.Any(item => item.Field == "LYRICS" && item.Text is not null);
+        FieldCreditView.Set(CurrentLyricOrigin, _session.CurrentLyricsCredit, sidecar ? L10n.T("旁挂歌词") : null);
+        FieldCreditView.Set(ComparisonLyricOrigin, _session.SelectedSource?.Credit ?? FieldCredit.Unknown);
+    }
 
     private int _comparisonRowsCreated;
     private void RebuildTagComparisons()
@@ -360,20 +371,22 @@ public sealed partial class MatchReviewWindow : Window
         foreach (var tag in _session.TagComparisons)
         {
             bool lyrics = tag.Key.Equals("LYRICS", StringComparison.OrdinalIgnoreCase);
-            string final = lyrics && tag.WriteMode != "file" ? _session.CurrentLyrics : tag.FinalValue;
+            string final = tag.FinalValue;
             var panel = new StackPanel { Spacing = 4 };
             panel.Children.Add(new TextBlock { Text = tag.Key, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             panel.Children.Add(new TextBlock { Text = L10n.T("本地原值"), FontSize = 11, Opacity = 0.6 });
             panel.Children.Add(new TextBlock { Text = string.IsNullOrEmpty(tag.OriginalValue) ? "—" : tag.OriginalValue, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 12 });
-            panel.Children.Add(new TextBlock { Text = L10n.T("待暂存值"), FontSize = 11, Opacity = 0.6 });
+            var source = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            FieldCreditView.Set(source, tag.Credit, L10n.T("待暂存值"));
+            panel.Children.Add(source);
             var text = new TextBlock { Text = string.IsNullOrEmpty(final) ? "—" : final, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 12 };
             panel.Children.Add(text);
             var border = new Border
             {
                 Child = panel, Padding = new Thickness(10), CornerRadius = new CornerRadius(6),
-                Background = final != tag.OriginalValue ? _changed : _unchanged
+                Background = tag.Changed ? _changed : _unchanged
             };
-            if (lyrics && tag.WriteMode != "file") _lyricsComparison = (text, border, tag.OriginalValue);
+            if (lyrics && _session.Options.Field("LYRICS").WritesTag) _lyricsComparison = (tag, text, border, source);
             TagComparisonsPanel.Children.Add(border);
             _comparisonRowsCreated++;
         }
@@ -382,8 +395,16 @@ public sealed partial class MatchReviewWindow : Window
     private async Task LoadArtworkAsync()
     {
         Picture? picture = _session.PreparedPictures.FirstOrDefault() ?? _session.FinalPictures.FirstOrDefault();
-        CoverCaption.Text = _session.PreparedPictures.Count > 0 ? L10n.T("候选封面；是否嵌入或另存按当前字段配置。") : L10n.T("保留本地封面");
         if (picture is null || picture.Data.Length == 0) return;
+        bool sidecar = _session.Exports.Any(item => item.Field == "COVER" && item.Picture is not null);
+        string target = (_session.EmbedsCover, sidecar) switch
+        {
+            (true, true) => L10n.T("嵌入并另存封面"),
+            (true, false) => L10n.T("嵌入封面"),
+            (false, true) => L10n.T("仅另存封面"),
+            _ => L10n.T("保留本地封面")
+        };
+        FieldCreditView.Set(CoverCaption, _session.CoverCredit, target);
         try
         {
             using var stream = new InMemoryRandomAccessStream();
@@ -424,7 +445,7 @@ public sealed partial class MatchReviewWindow : Window
         bool narrow = Root.ActualWidth < 960;
         // The transport stays fixed. Short windows scroll this finite body instead of
         // measuring the virtualized lyric list at infinite height or clipping buttons.
-        ReviewBody.Height = Math.Max(narrow ? 540 : 420, BodyScroll.ActualHeight);
+        ReviewBody.Height = Math.Max(narrow ? 600 : 450, BodyScroll.ActualHeight);
         ReviewBody.ColumnDefinitions[0].Width = narrow ? new GridLength(1, GridUnitType.Star) : new GridLength(310);
         ReviewBody.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         ReviewBody.RowDefinitions[0].Height = narrow ? new GridLength(Math.Clamp(ReviewBody.ActualHeight * 0.3, 155, 215)) : new GridLength(1, GridUnitType.Star);
@@ -437,7 +458,7 @@ public sealed partial class MatchReviewWindow : Window
         ArtworkPane.RowDefinitions[0].Height = narrow ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         ArtworkPane.RowDefinitions[1].Height = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         Grid.SetRow(TagsPane, narrow ? 0 : 1); Grid.SetColumn(TagsPane, narrow ? 1 : 0);
-        CoverFrame.Height = narrow ? Math.Max(110, ReviewBody.RowDefinitions[0].Height.Value - 38) : 245;
+        CoverFrame.Height = narrow ? Math.Max(88, ReviewBody.RowDefinitions[0].Height.Value - 62) : 245;
         bool stackLyrics = LyricsPane.ActualWidth < 520;
         LyricColumns.ColumnDefinitions[0].Width = new GridLength(stackLyrics ? 1 : 3, GridUnitType.Star);
         LyricColumns.ColumnDefinitions[1].Width = stackLyrics ? new GridLength(0) : new GridLength(2, GridUnitType.Star);

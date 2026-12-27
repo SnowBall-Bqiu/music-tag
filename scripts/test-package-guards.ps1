@@ -80,17 +80,21 @@ try {
         $env:RUSTFLAGS = $priorPlain
     }
     $target = [IO.Directory]::CreateDirectory((Join-Path $work 'license-check')).FullName
-    foreach ($expected in 'Missing release file LICENSE','Release LICENSE differs from the project license') {
-        $refused = $false
-        try { & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $target }
-        catch {
-            if ($_.Exception.Message -ne $expected) { throw }
-            $refused = $true
+    foreach ($document in 'LICENSE','COPYRIGHT.md','COPYRIGHT.en.md','PRIVACY.md') {
+        $fixture = Join-Path $target $document
+        foreach ($expected in "Missing release file $document","Release $document differs from the project file") {
+            $refused = $false
+            try { & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $target }
+            catch {
+                if ($_.Exception.Message -ne $expected) { throw }
+                $refused = $true
+            }
+            if (!$refused -or (Test-Path -LiteralPath "$target.zip")) { throw "Invalid $document was packaged" }
+            [IO.File]::WriteAllText($fixture, 'Incomplete document fixture')
         }
-        if (!$refused -or (Test-Path -LiteralPath "$target.zip")) { throw 'Invalid license was packaged' }
-        [IO.File]::WriteAllText((Join-Path $target 'LICENSE'), 'Incomplete license fixture')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../$document") -Destination $fixture -Force
+        Write-Host "PASS missing and modified $document are rejected"
     }
-    Write-Host 'PASS missing and modified LICENSE are rejected'
     $old = Join-Path $work 'published.zip'
     [IO.File]::WriteAllText($old,'Simulated previous archive')
     $hash = (Get-FileHash -LiteralPath $old).Hash

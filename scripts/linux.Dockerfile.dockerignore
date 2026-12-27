@@ -2,6 +2,9 @@
 !Cargo.toml
 !Cargo.lock
 !LICENSE
+!COPYRIGHT.md
+!COPYRIGHT.en.md
+!PRIVACY.md
 !crates/*/Cargo.toml
 !crates/*/src/**
 !crates/*/tests/**

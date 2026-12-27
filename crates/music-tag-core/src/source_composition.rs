@@ -71,6 +71,8 @@ pub struct FieldSource {
     pub provider: String,
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 impl From<&SearchResult> for FieldSource {
     fn from(value: &SearchResult) -> Self {
@@ -78,6 +80,7 @@ impl From<&SearchResult> for FieldSource {
             provider: value.provider.clone(),
             id: value.id.clone(),
             title: value.title.clone(),
+            url: value.url.clone(),
         }
     }
 }
@@ -189,7 +192,7 @@ async fn compose_inner(
             "组合仅接受一个文件及每来源一个候选",
         ));
     }
-    let settings = crate::settings::network(root)?;
+    let settings = crate::settings::for_composition(root)?;
     let priority = match options.priority.take() {
         Some(priority) => priority,
         None => settings
@@ -314,6 +317,7 @@ async fn compose_inner(
                     .push("缺少搜索关键词，未组合在线资料。".into());
                 return Ok(output);
             }
+            crate::settings::require_online(root)?;
             let response = crate::cancellable(
                 cancelled,
                 crate::online_application::search(&query, &query_providers, &settings),
@@ -494,6 +498,7 @@ async fn compose_inner(
         }) && details_attempted.insert(provider.clone())
         {
             enrich(
+                root,
                 song,
                 need_lyrics,
                 &settings,
@@ -539,7 +544,7 @@ async fn compose_inner(
                     .any(|info| info.id == provider && info.supports_lyrics)
                 && details_attempted.insert(provider.clone())
             {
-                enrich(song, true, &settings, cancelled, &mut output.warnings).await?;
+                enrich(root, song, true, &settings, cancelled, &mut output.warnings).await?;
             }
             // The general lyric editor permits a useful original-text fallback.
             // An online write must not present that fallback as a translation
@@ -597,7 +602,15 @@ async fn compose_inner(
                 && !matches!(provider.as_str(), "musicbrainz" | "itunes")
                 && details_attempted.insert(provider.clone())
             {
-                enrich(song, false, &settings, cancelled, &mut output.warnings).await?;
+                enrich(
+                    root,
+                    song,
+                    false,
+                    &settings,
+                    cancelled,
+                    &mut output.warnings,
+                )
+                .await?;
             }
             if !release_matches(&anchor, song, release_trusted) {
                 continue;
@@ -609,6 +622,7 @@ async fn compose_inner(
             else {
                 continue;
             };
+            crate::settings::require_online(root)?;
             let downloaded = crate::cancellable(cancelled, crate::covers::download(url)).await?;
             match downloaded.and_then(|picture| crate::covers::prepare_for_write(root, &picture)) {
                 Ok(picture) => {
@@ -693,12 +707,14 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
     }
 }
 async fn enrich(
+    root: &Path,
     song: &mut SearchResult,
     include_lyrics: bool,
     settings: &Value,
     cancelled: &AtomicBool,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
+    crate::settings::require_online(root)?;
     match crate::cancellable(
         cancelled,
         music_tag_providers::fetch_details_with_credentials(
@@ -937,6 +953,13 @@ fn merge_details(search: &mut SearchResult, details: SearchResult) {
     let same_album =
         search.album.trim().is_empty() || normalized(&search.album) == normalized(&details.album);
     if same_album {
+        if search
+            .url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty())
+        {
+            search.url = details.url;
+        }
         if search.album.trim().is_empty() {
             search.album = details.album;
         }
@@ -972,4 +995,87 @@ fn merge_details(search: &mut SearchResult, details: SearchResult) {
         search.translated_lyrics = details.translated_lyrics;
     }
     search.warnings.extend(details.warnings);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn field_source_preserves_legacy_shape_and_prefers_the_selected_page() {
+        let old = json!({"provider":"itunes","id":"3","title":"Fixture"});
+        let origin: FieldSource = serde_json::from_value(old.clone()).unwrap();
+        assert!(origin.url.is_none());
+        assert_eq!(serde_json::to_value(origin).unwrap(), old);
+
+        let mut search = SearchResult {
+            provider: "itunes".into(),
+            id: "3".into(),
+            title: "Fixture".into(),
+            album: "Edition".into(),
+            ..Default::default()
+        };
+        let details = SearchResult {
+            url: Some("https://music.apple.com/us/album/example/2?i=3".into()),
+            ..search.clone()
+        };
+        merge_details(&mut search, details.clone());
+        assert_eq!(FieldSource::from(&search).url, details.url);
+        let selected = "https://music.apple.com/gb/album/example/2?i=3";
+        search.url = Some(selected.into());
+        merge_details(&mut search, details);
+        assert_eq!(FieldSource::from(&search).url.as_deref(), Some(selected));
+    }
+
+    #[test]
+    fn composition_reports_the_actual_source_of_each_field_after_fallback() {
+        let anchor = SearchResult {
+            provider: "musicbrainz".into(),
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            title: "Fixture".into(),
+            artists: vec!["Artist".into()],
+            album: "Edition".into(),
+            lyrics: Some("original without translation".into()),
+            url: Some(
+                "https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000001".into(),
+            ),
+            ..Default::default()
+        };
+        let alternate = SearchResult {
+            provider: "itunes".into(),
+            id: "3".into(),
+            url: Some("https://music.apple.com/us/album/example/2?i=3".into()),
+            lyrics: Some("alternate original".into()),
+            translated_lyrics: Some("alternate translation".into()),
+            genre: Some("Sample genre".into()),
+            ..anchor.clone()
+        };
+        // Both records are supplied by the caller. No remote lookup is needed.
+        let options = MergeOptions {
+            providers: vec![anchor.provider.clone(), alternate.provider.clone()],
+            selected: vec![anchor.clone(), alternate.clone()],
+            existing: Tags::from([("ARTIST".into(), vec!["Local".into()])]),
+            include_cover: false,
+            lyric_translation_mode: Some("translation".into()),
+            ..Default::default()
+        };
+        let root = std::env::temp_dir().join(crate::unique_id());
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(preview(&root, options, &AtomicBool::new(false)))
+            .unwrap();
+        let fields = &result["field_sources"];
+        assert_eq!(fields["TITLE"], json!(FieldSource::from(&anchor)));
+        assert_eq!(fields["GENRE"], json!(FieldSource::from(&alternate)));
+        assert_eq!(fields["LYRICS"], json!(FieldSource::from(&alternate)));
+        assert!(fields.get("ARTIST").is_none());
+        assert!(fields.get("COVER").is_none());
+        assert_eq!(
+            result["updates"]["LYRICS"],
+            json!(["alternate translation"])
+        );
+        assert_eq!(result["updates"]["TITLE"], json!(["Fixture"]));
+        assert!(result["updates"].get("COMMENT").is_none());
+    }
 }
