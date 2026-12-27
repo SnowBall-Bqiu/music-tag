@@ -87,6 +87,7 @@
                 <TextBlock x:Name="AgentActivity" Visibility="Collapsed" VerticalAlignment="Center" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
                 <Button x:Name="CancelTask" local:L10n.Content="取消任务" IsEnabled="{Binding IsBusy}" Click="OnCancel"/>
                 <Button x:Name="CancelAgent" Visibility="Collapsed" local:L10n.Content="取消任务" Click="OnCancel"/>
+                <Button x:Name="AboutButton" AutomationProperties.AutomationId="RiffdenAbout" local:L10n.Content="关于与隐私" IsEnabled="{Binding IsIdle}" Click="OnOpenAbout"/>
                 <Button x:Name="SettingsButton" local:L10n.Content="设置" IsEnabled="{Binding IsIdle}" Click="OnOpenSettings"/>
             </StackPanel>
         </Grid>

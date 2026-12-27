@@ -15,7 +15,7 @@ $names = @(
     'MusicTag.WinUI.exe','MusicTag.WinUI.deps.json','MusicTag.WinUI.runtimeconfig.json','music-tag-cli.exe',
     'createdump.exe','RestartAgent.exe','WindowsAppRuntime.png','Assets/Riffden.ico','Assets/Riffden.png',
     'Microsoft.UI.Xaml/Assets/map.html','Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png','NpuDetect/NPUDetect.dll',
-    'skills/riffden/SKILL.md','skills/riffden/references/usage.md','LICENSE','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.txt',
+    'skills/riffden/SKILL.md','skills/riffden/references/usage.md','LICENSE','COPYRIGHT.md','COPYRIGHT.en.md','PRIVACY.md','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.txt',
     'licenses/TagLib/COPYING.LGPL','licenses/TagLib/COPYING.MPL','licenses/TagLib/AUTHORS',
     'licenses/utfcpp/LICENSE','licenses/zlib/LICENSE'
 )
@@ -46,10 +46,12 @@ if ($Configuration -eq 'Release') {
         if ($files.ContainsKey($binary)) { Assert-RiffdenReleasePaths $files[$binary] }
     }
 }
-if (!$files.ContainsKey('LICENSE')) { throw 'Missing release file LICENSE' }
-$expectedLicense = Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Algorithm SHA256
-if ((Get-FileHash -LiteralPath $files['LICENSE'] -Algorithm SHA256).Hash -ne $expectedLicense.Hash) {
-    throw 'Release LICENSE differs from the project license'
+foreach ($document in 'LICENSE','COPYRIGHT.md','COPYRIGHT.en.md','PRIVACY.md') {
+    if (!$files.ContainsKey($document)) { throw "Missing release file $document" }
+    $expected = Get-FileHash -LiteralPath (Join-Path $PSScriptRoot "../$document") -Algorithm SHA256
+    if ((Get-FileHash -LiteralPath $files[$document] -Algorithm SHA256).Hash -ne $expected.Hash) {
+        throw "Release $document differs from the project file"
+    }
 }
 foreach ($required in 'music-tag-cli.exe','music_tag_native.dll','music_tag_core.dll','licenses/utfcpp/LICENSE',
     'skills/riffden/SKILL.md','skills/riffden/references/usage.md','licenses/TagLib/COPYING.LGPL',

@@ -184,13 +184,15 @@ public sealed class SearchResult
     public string? Url { get; set; }
     public string? TranslatedLyrics { get; set; }
     public List<string> Warnings { get; set; } = [];
-    [JsonIgnore] public string ProviderLabel => L10n.T(Provider switch
-    {
-        "netease" => "网易云", "qq" => "QQ 音乐", "musicbrainz" => "MusicBrainz", "itunes" => "iTunes",
-        "kugou" => "酷狗", "kuwo" => "酷我", "vgmdb" => "VGMdb", "lastfm" => "Last.fm", _ => Provider
-    });
+    [JsonIgnore] public string ProviderLabel => SourceAttribution.Label(Provider);
+    [JsonIgnore] public Uri? SourcePage => SourceAttribution.Link(Provider, Url);
+    [JsonIgnore] public string SourceCredit => SourceAttribution.Credit(Provider);
+    [JsonIgnore] public string CoverCredit => SourceAttribution.CoverCredit(Provider);
+    [JsonIgnore] public string ArtistAlbum => string.Join(" · ",
+        new[] { string.Join(" / ", Artists), Album == Title ? "" : Album }
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
     [JsonIgnore] public string Subtitle => string.Join(" · ",
-        new[] { string.Join(" / ", Artists), Album == Title ? "" : Album, ProviderLabel }
+        new[] { ArtistAlbum, SourceCredit }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
 
     internal static SearchResult? OtherCoverSource(IReadOnlyList<SearchResult> results, int current)
@@ -297,7 +299,7 @@ public sealed class BatchMatch : ObservableObject
     public bool Selected { get => _selected; set => SetProperty(ref _selected, value); }
     [JsonIgnore] public bool CanApply => Candidate is not null;
     [JsonIgnore] public string FileName => System.IO.Path.GetFileName(Path);
-    [JsonIgnore] public string MatchInfo => Candidate is null ? L10n.T("未找到候选资料") : $"{Candidate.Title} · {string.Join(" / ", Candidate.Artists)} · {Candidate.Album}";
+    [JsonIgnore] public string MatchInfo => Candidate is null ? L10n.T("未找到候选资料") : $"{Candidate.Title} · {Candidate.Subtitle}";
     [JsonIgnore] public string ScoreInfo => string.Format(L10n.T("匹配度 {0:P0} · {1}"), Score, L10n.T(HasReviewedLyrics ? "人工歌词修改已暂存" : (AutoSelect ?? Score >= 0.9) ? "已按高匹配度预选，请复核" : "请人工核对后勾选"));
 }
 

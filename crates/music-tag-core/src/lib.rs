@@ -49,6 +49,37 @@ pub fn capabilities() -> Value {
                 .filter(|c| library::filter_field(&c.key)).map(|c|c.key.as_str())).collect::<Vec<_>>())})
 }
 
+/// Read the first-run decision before initializing storage, logging or credentials.
+pub fn network_choice(root: &Path) -> Result<String> {
+    Ok(settings::read(root)?["network_choice"]
+        .as_str()
+        .unwrap_or("local")
+        .to_owned())
+}
+
+/// Record an initial interactive decision without overwriting a newer choice.
+/// Subsequent changes go through the regular settings_save operation.
+pub fn save_network_choice(root: &Path, choice: &str) -> Result<()> {
+    if !matches!(choice, "local" | "online") {
+        return Err(Error::new("settings", "请选择仅使用本地功能或开启在线功能"));
+    }
+    std::fs::create_dir_all(root.join("cache"))?;
+    let root = std::fs::canonicalize(root)?;
+    #[cfg(windows)]
+    let _lease = writer::lease(&root, "desktop-task.lock")?;
+    #[cfg(any(windows, target_os = "linux"))]
+    let _writer = writer::mutation_lease(&root)?;
+    if network_choice(&root)? != "ask" {
+        return Err(Error::new("conflict", "网络偏好已经设置，请重新读取设置"));
+    }
+    settings::save(
+        &root,
+        &json!({"network_choice":choice}),
+        Some(&json!({"network_choice":"ask"})),
+    )?;
+    Ok(())
+}
+
 pub fn unique_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     format!(
@@ -199,6 +230,21 @@ impl Application {
     }
 
     fn dispatch(&self, command: &str, args: &Value, cancelled: &AtomicBool) -> Result<Value> {
+        // Enforce the stored decision for every caller, including the raw JSON
+        // ABI. Preview and apply can also be entirely local, so their network
+        // boundaries are checked where composition actually needs a request.
+        if matches!(
+            command,
+            "search"
+                | "cover_search"
+                | "cover_download"
+                | "fetch_details"
+                | "resolve_track_reference"
+                | "check_update"
+                | "batch_match"
+        ) {
+            settings::require_online(&self.root)?;
+        }
         let mutation = matches!(
             command,
             "save"

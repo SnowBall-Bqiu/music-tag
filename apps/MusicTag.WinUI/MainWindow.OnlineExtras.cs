@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -11,6 +12,81 @@ namespace MusicTag.WinUI;
 
 public sealed partial class MainWindow
 {
+    private static StackPanel OnlineContentNotice()
+    {
+        var more = new HyperlinkButton
+        {
+            Content = L10n.T("查看版权声明"), Padding = new Thickness(0, 4, 0, 4),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        more.Click += (_, _) => LegalDocuments.ShowCopyright();
+        var note = new TextBlock
+        {
+            Text = L10n.T("在线资料来自第三方服务，相关权利归各自权利人所有。请尊重创作者的劳动成果。"),
+            TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.85
+        };
+        AutomationProperties.SetAutomationId(note, "OnlineContentCredit");
+        AutomationProperties.SetAutomationId(more, "OnlineCopyrightNotice");
+        return new StackPanel { Spacing = 2, Children = { note, more } };
+    }
+
+    private static void UpdateOriginalPage(HyperlinkButton button, string provider, Uri? page)
+    {
+        button.Visibility = Visibility.Collapsed;
+        button.ClearValue(HyperlinkButton.NavigateUriProperty);
+        button.Content = "";
+        if (page is null) return;
+        button.Content = SourceAttribution.LinkText(provider);
+        button.NavigateUri = page;
+        button.Visibility = Visibility.Visible;
+    }
+
+    private static void ConfigureOnlineResults(ListView results, bool artwork)
+    {
+        string credit = artwork ? nameof(SearchResult.CoverCredit) : nameof(SearchResult.SourceCredit);
+        results.ItemTemplate = (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
+            "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>" +
+            "<StackPanel Padding='4,6'><TextBlock Text='{Binding Title}' FontWeight='SemiBold' TextWrapping='Wrap'/>" +
+            "<TextBlock Text='{Binding ArtistAlbum}' FontSize='12' Opacity='0.8' TextWrapping='Wrap'/>" +
+            "<TextBlock Text='{Binding " + credit + "}' FontSize='12' TextWrapping='Wrap'/>" +
+            "<HyperlinkButton x:Name='OriginalSourcePage' Padding='0,2' FontSize='12' Visibility='Collapsed'/>" +
+            "</StackPanel></DataTemplate>");
+        void BindLink(ContainerContentChangingEventArgs args)
+        {
+            if (FindReviewControl<HyperlinkButton>(args.ItemContainer, "OriginalSourcePage") is not { } button) return;
+            // Virtualized result rows must never retain the preceding song's link.
+            var item = args.InRecycleQueue ? null : args.Item as SearchResult;
+            UpdateOriginalPage(button, item?.Provider ?? "", item?.SourcePage);
+        }
+        results.ContainerContentChanging += (_, args) =>
+        {
+            BindLink(args);
+            if (!args.InRecycleQueue && args.Phase == 0)
+                args.RegisterUpdateCallback(1, (_, next) => BindLink(next));
+        };
+    }
+
+    private static void ShowAppliedSources(StackPanel panel, IReadOnlyList<SourceAttribution.AppliedField> fields)
+    {
+        panel.Children.Clear();
+        panel.Visibility = fields.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var group in fields.GroupBy(field => (field.Provider, field.Page, field.Credit, field.Destination)))
+        {
+            string labels = string.Join(" / ", group.Select(field => field.Label));
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"{labels} · {group.Key.Credit} · {group.Key.Destination}",
+                TextWrapping = TextWrapping.Wrap, FontSize = 12
+            });
+            if (group.Key.Page is not null)
+            {
+                var button = new HyperlinkButton { Padding = new Thickness(0, 2, 0, 2), FontSize = 12 };
+                UpdateOriginalPage(button, group.Key.Provider, group.Key.Page);
+                panel.Children.Add(button);
+            }
+        }
+    }
+
     private async void OnOpenCoverSearch(object sender, RoutedEventArgs e) => await SafeAsync(async () =>
     {
         string[] originalSelection = ViewModel.Selection.Select(file => file.Path).ToArray();
@@ -26,8 +102,7 @@ public sealed partial class MainWindow
         foreach (var control in new UIElement[] { kind, search, cancel }) controls.Children.Add(control);
         var providers = CreateOnlineProviderSelector(out var applyProviders);
         var results = new ListView { SelectionMode = ListViewSelectionMode.Single, Height = 216 };
-        results.ItemTemplate = (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
-            "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><StackPanel Padding='4,6'><TextBlock Text='{Binding Title}' FontWeight='SemiBold'/><TextBlock Text='{Binding Subtitle}' FontSize='12' Opacity='0.7' TextWrapping='Wrap'/></StackPanel></DataTemplate>");
+        ConfigureOnlineResults(results, artwork: true);
         var thumbnail = new Image { Height = 128, Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var preview = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
@@ -37,7 +112,7 @@ public sealed partial class MainWindow
         recovery.Children.Add(retry);
         recovery.Children.Add(other);
         var content = new StackPanel { Spacing = 10 };
-        foreach (var item in new UIElement[] { query, controls, providers, message, results, preview, recovery, thumbnail })
+        foreach (var item in new UIElement[] { query, controls, providers, OnlineContentNotice(), message, results, preview, recovery, thumbnail })
             content.Children.Add(item);
         var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog
@@ -256,24 +331,36 @@ public sealed partial class MainWindow
         }
         var resolve = new Button { Content = L10n.T("解析已保存的关联"), IsEnabled = hasReference };
         var message = new TextBlock { Text = invalid ?? "", TextWrapping = TextWrapping.Wrap, MaxWidth = 480, IsTextSelectionEnabled = true };
+        var page = new HyperlinkButton { Visibility = Visibility.Collapsed };
         var content = new StackPanel { Spacing = 10, MinWidth = 360 };
         content.Children.Add(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 });
-        foreach (var control in new UIElement[] { provider, id, resolve, message }) content.Children.Add(control);
+        foreach (var control in new UIElement[] { provider, id, resolve, message, page, OnlineContentNotice() }) content.Children.Add(control);
+        var scroll = new ScrollViewer { Content = content };
         var dialog = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = L10n.T("在线曲目关联"), Content = content,
+            XamlRoot = Root.XamlRoot, Title = L10n.T("在线曲目关联"), Content = scroll,
             PrimaryButtonText = L10n.T("保存关联"), SecondaryButtonText = L10n.T("清除关联"),
             CloseButtonText = L10n.T("关闭"), IsSecondaryButtonEnabled = hasReference || invalid is not null
         };
         bool save = false, clear = false;
         void UpdateSave() => dialog.IsPrimaryButtonEnabled =
             !ViewModel.IsBusy && provider.SelectedValue is string && !string.IsNullOrWhiteSpace(id.Text);
-        provider.SelectionChanged += (_, _) => UpdateSave();
-        id.TextChanged += (_, _) => UpdateSave();
+        void ReferenceEdited()
+        {
+            UpdateOriginalPage(page, "", null);
+            message.Text = invalid ?? "";
+            UpdateSave();
+        }
+        provider.SelectionChanged += (_, _) => ReferenceEdited();
+        id.TextChanged += (_, _) => ReferenceEdited();
         UpdateSave();
         resolve.Click += async (_, _) =>
         {
             if (ViewModel.IsBusy || IsAgentActive) return;
+            var initialProvider = provider.SelectedValue;
+            var initialId = id.Text;
+            UpdateOriginalPage(page, "", null);
+            message.Text = "";
             resolve.IsEnabled = dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = false;
             try
             {
@@ -281,7 +368,11 @@ public sealed partial class MainWindow
                 {
                     var result = await ViewModel.Core.ExecuteAsync("resolve_track_reference", new { path });
                     var track = result.GetProperty("track").Deserialize<SearchResult>(CoreClient.JsonOptions);
-                    if (track is not null) message.Text = $"{track.Title}\n{track.Subtitle}";
+                    if (track is not null && Equals(initialProvider, provider.SelectedValue) && initialId == id.Text)
+                    {
+                        message.Text = $"{track.Title}\n{track.Subtitle}";
+                        UpdateOriginalPage(page, track.Provider, track.SourcePage);
+                    }
                 });
                 if (!resolved) message.Text = ViewModel.HasError ? ViewModel.Error : ViewModel.Status;
             }
@@ -295,7 +386,9 @@ public sealed partial class MainWindow
         };
         dialog.PrimaryButtonClick += (_, _) => save = !IsAgentActive && provider.SelectedValue is string;
         dialog.SecondaryButtonClick += (_, _) => clear = !IsAgentActive && (hasReference || invalid is not null);
-        await ShowManualAgentReviewDialogAsync(dialog);
+        var detachLayout = ConfigureOnlineDialogLayout(dialog, scroll);
+        try { await ShowManualAgentReviewDialogAsync(dialog); }
+        finally { detachLayout(); }
         if (!save && !clear) return;
         if (IsAgentActive || !ViewModel.SingleSelection
             || !path.Equals(ViewModel.Selection[0].Path, StringComparison.OrdinalIgnoreCase))

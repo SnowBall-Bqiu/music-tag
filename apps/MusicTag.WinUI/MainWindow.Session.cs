@@ -90,6 +90,7 @@ public sealed partial class MainWindow
 
     private async Task ReadStartupUpdateAsync()
     {
+        if (UsageNoticeWindow.ReadPreferences().Choice != "online") return;
         var result = await StartupUpdateNotice.CheckAsync(ViewModel.CheckUpdatesOnStartup,
             () => new CoreClient().ExecuteAsync("check_update"));
         if (_closeApproved || !ViewModel.CheckUpdatesOnStartup ||

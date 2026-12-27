@@ -61,16 +61,20 @@ public sealed partial class MainViewModel
             _sourceMergePreview = result;
             _sourceMergeFillEmpty = mode == "fill_empty";
             _sourceMergePath = path; _sourceMergeSelectionVersion = selectionVersion;
+            var records = result.Selected.Concat(result.Candidates.Select(item => item.Candidate)).ToArray();
+            void AddRow(string key, string[] values)
+            {
+                result.FieldSources.TryGetValue(key, out var source);
+                SourceMergeRows.Add(new SourceMergeRow
+                {
+                    Key = key, Values = values, Source = source, Selected = true,
+                    Credit = FieldCredit.ForField(source, records, key == "COVER")
+                });
+            }
             foreach (var pair in result.Updates)
-            {
-                result.FieldSources.TryGetValue(pair.Key, out var source);
-                SourceMergeRows.Add(new SourceMergeRow { Key = pair.Key, Values = pair.Value, Source = source, Selected = true });
-            }
+                AddRow(pair.Key, pair.Value);
             if (result.Pictures is { Count: > 0 })
-            {
-                result.FieldSources.TryGetValue("COVER", out var source);
-                SourceMergeRows.Add(new SourceMergeRow { Key = "COVER", Values = [L10n.F("{0} 张封面", result.Pictures.Count)], Source = source, Selected = true });
-            }
+                AddRow("COVER", [L10n.F("{0} 张封面", result.Pictures.Count)]);
             SourceMergeCandidates.Clear();
             var chosen = result.Selected.Select(item => (item.Provider, item.Id)).ToHashSet();
             foreach (var candidate in result.Candidates) { candidate.Selected = chosen.Contains((candidate.Candidate.Provider, candidate.Candidate.Id)); SourceMergeCandidates.Add(candidate); }
@@ -125,17 +129,63 @@ public sealed class SourceFieldOrigin
     public string Provider { get; set; } = "";
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
+    public string? Url { get; set; }
 }
+
+/// <summary>Display-only attribution. No field value or export contains this text or link.</summary>
+public sealed record FieldCredit
+{
+    private string? Provider { get; }
+    public string Text { get; }
+    public Uri? Page { get; }
+    public bool CanOpen => Page is not null;
+    public string PageLabel => CanOpen && Provider is not null ? SourceAttribution.LinkText(Provider) : L10n.T("未提供资料页");
+
+    private FieldCredit(string text, Uri? page = null, string? provider = null) =>
+        (Text, Page, Provider) = (text, page, provider);
+
+    internal static FieldCredit Unknown => new(L10n.T("未提供来源"));
+    internal static FieldCredit Local(bool hasValue) => new(hasValue ? L10n.T("本地文件") : L10n.T("暂无内容"));
+    internal static FieldCredit Edited(FieldCredit? excerpt = null) => excerpt is null
+        ? new(L10n.T("已编辑"))
+        : new(L10n.F("已编辑 · 部分段落来自 {0}", excerpt.Provider is null ? excerpt.Text : SourceAttribution.Label(excerpt.Provider)),
+            excerpt.Page, excerpt.Provider);
+    internal static FieldCredit ForRecord(SearchResult record) =>
+        new(SourceAttribution.Credit(record.Provider), SourceAttribution.Link(record.Provider, record.Url), record.Provider);
+
+    internal static FieldCredit ForField(SourceFieldOrigin? source, IEnumerable<SearchResult> records, bool artwork = false)
+    {
+        if (source is null || string.IsNullOrWhiteSpace(source.Provider)) return Unknown;
+        var page = SourceAttribution.Link(source.Provider, source.Url);
+        // Older previews can omit the page. A title, a provider alone or a
+        // bare ID shared by two providers never identifies a matching record.
+        if (string.IsNullOrWhiteSpace(source.Url) && !string.IsNullOrWhiteSpace(source.Id))
+            page = records.Where(record => record.Provider == source.Provider && record.Id == source.Id)
+                .Select(record => SourceAttribution.Link(record.Provider, record.Url)).FirstOrDefault(uri => uri is not null);
+        return new(artwork ? SourceAttribution.CoverCredit(source.Provider) : SourceAttribution.Credit(source.Provider),
+            page, source.Provider);
+    }
+
+    internal static FieldCredit ForField(JsonElement source, IEnumerable<SearchResult> records, bool artwork = false)
+    {
+        if (source.ValueKind != JsonValueKind.Object) return Unknown;
+        try { return ForField(source.Deserialize<SourceFieldOrigin>(CoreClient.JsonOptions), records, artwork); }
+        catch (JsonException) { return Unknown; }
+    }
+}
+
 public sealed class SourceMergeRow : ObservableObject
 {
     public string Key { get; set; } = "";
     public string[] Values { get; set; } = [];
     public SourceFieldOrigin? Source { get; set; }
+    [JsonIgnore] public FieldCredit Credit { get; init; } = FieldCredit.Unknown;
     private bool _selected;
     public bool Selected { get => _selected; set => SetProperty(ref _selected, value); }
     public string Label => L10n.T(Key switch { "TITLE" => "标题", "ARTIST" => "艺术家", "ALBUM" => "专辑", "DATE" => "年份 / 日期", "TRACKNUMBER" => "音轨", "DISCNUMBER" => "碟号", "GENRE" => "流派", "COMMENT" => "备注", "LYRICS" => "歌词", "COVER" => "封面", _ => Key });
     public string Display => string.Join(Key == "LYRICS" ? Environment.NewLine : "; ", Values);
-    public string SourceDisplay => Source is null ? "" : $"{Source.Provider} · {Source.Title} · {Source.Id}";
+    [JsonIgnore] public string SourceDisplay => string.Join(" · ",
+        new[] { Credit.Text, Source?.Title, Source?.Id }.Where(value => !string.IsNullOrWhiteSpace(value)));
 }
 public sealed class SourceCandidate : ObservableObject
 {
@@ -146,7 +196,11 @@ public sealed class SourceCandidate : ObservableObject
     public string ReasonCode { get; set; } = "";
     private bool _selected;
     public bool Selected { get => _selected; set => SetProperty(ref _selected, value); }
-    [JsonIgnore] public string Display => $"{Candidate.Title} · {Candidate.Subtitle}";
+    [JsonIgnore] public FieldCredit Credit => FieldCredit.ForRecord(Candidate);
+    [JsonIgnore] public string Display => string.Join(" · ",
+        new[] { Candidate.Title, string.Join(" / ", Candidate.Artists), Candidate.Album == Candidate.Title ? "" : Candidate.Album }
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
+    [JsonIgnore] public string SourceDisplay => string.IsNullOrWhiteSpace(Candidate.Id) ? Credit.Text : $"{Credit.Text} · {Candidate.Id}";
     [JsonIgnore] public string ScoreDisplay => L10n.F("匹配度 {0:P0} · {1}", Score, L10n.T(ReasonCode switch
     {
         "missing_identity" => "缺少可核对的曲名/艺术家，请人工选定候选。",

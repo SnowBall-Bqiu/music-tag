@@ -55,7 +55,7 @@ try {
         $cacheTests += @('--', 'reuses_validated_library_across_threads', '--ignored')
         Invoke-Checked 'cargo' $cacheTests
 
-        $coreNativeTests = @('test', '-p', 'music-tag-core', '--test', 'workflows', '--test', 'local_sources_removed', '--test', 'online_application', '--test', 'lyrics_review', '--test', 'cli', '--locked')
+        $coreNativeTests = @('test', '-p', 'music-tag-core', '--test', 'workflows', '--test', 'local_sources_removed', '--test', 'local_only', '--test', 'online_application', '--test', 'lyrics_review', '--test', 'cli', '--locked')
         if ($Offline) { $coreNativeTests += '--offline' }
         $coreNativeTests += @('--', '--ignored')
         Invoke-Checked 'cargo' $coreNativeTests

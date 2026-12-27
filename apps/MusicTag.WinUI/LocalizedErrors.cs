@@ -22,6 +22,7 @@ public static partial class L10n
         if (English.ContainsKey(message)) return T(message);
         string key = code switch
         {
+            "local_only" => "当前仅使用本地功能，请在“关于与隐私”中开启在线功能。",
             "cancelled" => "任务已取消，编辑内容已保留。",
             "replace_partial" or "rename_partial" => "文件状态无法确认。请保留编辑内容，按下方恢复路径检查原文件和备份，确认前不要重试。",
             "readonly" => "文件为只读。请检查文件属性及写入权限后重试。",

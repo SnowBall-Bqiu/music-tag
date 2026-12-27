@@ -721,7 +721,7 @@ pub async fn prepare(
             ..Default::default()
         });
     }
-    let settings = crate::settings::network(root)?;
+    let settings = crate::settings::read(root)?;
     let mut providers: Vec<String> = settings["providers"]
         .as_array()
         .into_iter()
@@ -886,6 +886,19 @@ fn apply_reviewed_text(
             "复核歌词不得超过2 MiB或包含NUL",
         ));
     }
+    // A reviewer can replace or clear the text after the preview was frozen.
+    // Keep the online provenance only for the unchanged downloaded text.
+    let unchanged = output
+        .updates
+        .get("LYRICS")
+        .is_some_and(|values| matches!(values.as_slice(), [original] if original == text))
+        || output
+            .exports
+            .iter()
+            .any(|item| item.field == "LYRICS" && item.text.as_deref() == Some(text));
+    if !unchanged || text.trim().is_empty() {
+        output.field_sources.remove("LYRICS");
+    }
     output.exports.retain(|e| e.field != "LYRICS");
     output.updates.remove("LYRICS");
     if let Some(option) = options
@@ -912,6 +925,7 @@ fn apply_reviewed_text(
             });
         }
     } else {
+        output.field_sources.remove("LYRICS");
         output
             .warnings
             .push("LYRICS字段未启用，人工复核歌词未写入。".into());
@@ -976,6 +990,13 @@ fn select_output(
             result.pictures = Some(pictures);
         }
     }
+    // Preserve file-only origins, but never credit a disabled field or a
+    // protected value that was retained from the user's file.
+    result.field_sources.retain(|field, _| {
+        result.updates.contains_key(field)
+            || (field == "COVER" && result.pictures.as_ref().is_some_and(|p| !p.is_empty()))
+            || result.exports.iter().any(|export| export.field == *field)
+    });
     result
 }
 fn has_value(existing: &Tags, key: &str) -> bool {
@@ -1113,7 +1134,98 @@ mod tests {
     }
 
     #[test]
+    fn single_text_preview_keeps_the_page_only_in_the_applied_field_origin() {
+        let candidate = SearchResult {
+            provider: "itunes".into(),
+            id: "42".into(),
+            title: "Online title".into(),
+            artists: vec!["Online artist".into()],
+            url: Some("https://music.apple.com/us/album/example/41?i=42".into()),
+            ..Default::default()
+        };
+        let options = PreviewOptions {
+            path: None,
+            source_version: None,
+            candidate: candidate.clone(),
+            existing: Tags::from([("TITLE".into(), vec!["Keep this title".into()])]),
+            has_cover: false,
+            local_title: None,
+            options: ApplicationOptions {
+                field_options: FieldOptions::from([
+                    ("TITLE".into(), FieldOption::default()),
+                    ("ARTIST".into(), FieldOption::default()),
+                ]),
+                ..Default::default()
+            },
+        };
+        let root = std::env::temp_dir().join(crate::unique_id());
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(preview(&root, options, &AtomicBool::new(false)))
+            .unwrap();
+        assert_eq!(
+            result["updates"],
+            serde_json::json!({"ARTIST":["Online artist"]})
+        );
+        assert_eq!(
+            result["field_sources"],
+            serde_json::json!({"ARTIST":{
+                "provider":"itunes","id":"42","title":"Online title","url":candidate.url
+            }})
+        );
+    }
+
+    #[test]
+    fn file_only_origin_survives_review_until_the_text_is_replaced() {
+        let options = ApplicationOptions {
+            field_options: FieldOptions::from([(
+                "LYRICS".into(),
+                FieldOption {
+                    write_mode: WriteMode::File,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        let origin = source_composition::FieldSource::from(&SearchResult {
+            provider: "netease".into(),
+            id: "42".into(),
+            title: "Fixture".into(),
+            url: Some("https://music.163.com/song?id=42".into()),
+            ..Default::default()
+        });
+        let merged = source_composition::MergeOutput {
+            updates: Tags::from([
+                ("LYRICS".into(), vec!["Fixture text".into()]),
+                ("TITLE".into(), vec!["Disabled".into()]),
+            ]),
+            field_sources: BTreeMap::from([
+                ("TITLE".into(), origin.clone()),
+                ("LYRICS".into(), origin.clone()),
+            ]),
+            ..Default::default()
+        };
+        let prepared = select_output(merged, &Tags::new(), false, &options, false);
+        assert!(prepared.updates.is_empty());
+        assert_eq!(prepared.field_sources.len(), 1);
+        assert_eq!(prepared.field_sources["LYRICS"].url, origin.url);
+        let unchanged = apply_reviewed_text(prepared, &options, "Fixture text").unwrap();
+        assert_eq!(unchanged.field_sources["LYRICS"].url, origin.url);
+        let edited = apply_reviewed_text(unchanged, &options, "Edited text").unwrap();
+        assert!(edited.field_sources.is_empty());
+        assert_eq!(edited.exports[0].text.as_deref(), Some("Edited text"));
+    }
+
+    #[test]
     fn cover_file_and_both_project_independently_of_embedded_presence() {
+        let origin = source_composition::FieldSource::from(&SearchResult {
+            provider: "itunes".into(),
+            id: "42".into(),
+            title: "Fixture".into(),
+            url: Some("https://music.apple.com/us/album/example/41?i=42".into()),
+            cover_url: Some("https://is1.mzstatic.com/image/cover.jpg".into()),
+            ..Default::default()
+        });
         let picture = Picture {
             mime_type: "image/png".into(),
             picture_type: 3,
@@ -1125,6 +1237,7 @@ mod tests {
             (WriteMode::Both, false, false),
             (WriteMode::Both, true, true),
             (WriteMode::Tag, true, true),
+            (WriteMode::Tag, false, false),
         ] {
             let options = ApplicationOptions {
                 field_options: BTreeMap::from([(
@@ -1140,6 +1253,7 @@ mod tests {
             let result = select_output(
                 source_composition::MergeOutput {
                     pictures: Some(vec![picture.clone()]),
+                    field_sources: BTreeMap::from([("COVER".into(), origin.clone())]),
                     ..Default::default()
                 },
                 &Tags::new(),
@@ -1149,6 +1263,16 @@ mod tests {
             );
             assert_eq!(result.pictures.is_some(), embed);
             assert_eq!(result.exports.len(), usize::from(mode.file()));
+            assert_eq!(
+                result.field_sources.contains_key("COVER"),
+                embed || mode.file()
+            );
+            if embed || mode.file() {
+                assert_eq!(
+                    result.field_sources["COVER"].url.as_deref(),
+                    Some("https://music.apple.com/us/album/example/41?i=42")
+                );
+            }
             if mode.file() {
                 assert_eq!(
                     result.exports[0].picture.as_ref().unwrap().data,

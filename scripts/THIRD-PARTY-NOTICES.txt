@@ -5,6 +5,8 @@ version 3 only (AGPL-3.0-only). It comes without warranty. See LICENSE.
 Source and build scripts: https://github.com/SnowBall-Bqiu/music-tag
 For a build identified by a Git revision, use that revision of the repository.
 The music-tag-taglib Rust crate retains its existing MIT license.
+For content rights, platform independence, privacy and copyright reports,
+see COPYRIGHT.md, COPYRIGHT.en.md and PRIVACY.md. Contact report@bqiu.net.
 
 Third-party components
 

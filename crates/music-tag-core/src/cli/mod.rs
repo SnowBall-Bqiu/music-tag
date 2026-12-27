@@ -212,6 +212,89 @@ fn is_legacy(argv: &[String]) -> bool {
     !std::io::stdin().is_terminal()
 }
 
+fn confirm_terminal(root: &std::path::Path) -> bool {
+    use std::io::{self, Write};
+
+    // Pipes carry structured data for automation. Never consume JSON as a reply.
+    // A stored local choice is enforced by the core for every caller.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
+        return true;
+    }
+    match music_tag_core::network_choice(root) {
+        Ok(choice) if matches!(choice.as_str(), "local" | "online") => return true,
+        Ok(_) => (),
+        Err(error) => {
+            eprintln!("{error}");
+            return false;
+        }
+    }
+    let mut err = io::stderr().lock();
+    let note = concat!(
+        "Riffden 与各音乐平台无官方隶属或合作关系。音乐、歌词、译文与封面归各自权利人所有。\n",
+        "请仅处理你有权使用的内容，遵守平台条款。在线查询会发送搜索词、作品标识或图片请求。可选仅本地，禁用资料及更新请求。\n",
+        "Riffden is independent of music platforms. Use only authorized music, lyrics, translations and artwork. ",
+        "Online queries send terms, IDs or image requests to selected services. Local mode blocks online lookups and update checks.\n",
+        "版权投诉与联系 / Copyright reports: report@bqiu.net · COPYRIGHT.md · COPYRIGHT.en.md · PRIVACY.md\n",
+        "首次选择会保存到当前数据目录。 / This choice is saved in this data directory.\n",
+    );
+    if err.write_all(note.as_bytes()).is_err() {
+        return false;
+    }
+    loop {
+        let prompt = "确认并继续 / Continue [y] · 仅本地 / Local [l] · 声明 / Notice [v] · 退出 / Exit [Enter] ";
+        if err
+            .write_all(prompt.as_bytes())
+            .and_then(|()| err.flush())
+            .is_err()
+        {
+            return false;
+        }
+        let mut reply = String::new();
+        if io::stdin().read_line(&mut reply).is_err() {
+            return false;
+        }
+        if reply.trim().eq_ignore_ascii_case("v") {
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(folder) = exe.parent()
+            {
+                for file in ["COPYRIGHT.md", "COPYRIGHT.en.md"] {
+                    match std::fs::read_to_string(folder.join(file)) {
+                        Ok(text) => {
+                            let safe: String = text
+                                .chars()
+                                .filter(|c| *c == '\n' || !c.is_control())
+                                .collect();
+                            let _ = writeln!(err, "{safe}");
+                        }
+                        Err(_) => {
+                            let _ = writeln!(err, "Cannot open {file}");
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(choice) = terminal_choice(&reply) else {
+            return false;
+        };
+        return match music_tag_core::save_network_choice(root, choice) {
+            Ok(()) => true,
+            Err(error) => {
+                let _ = writeln!(err, "{error}");
+                false
+            }
+        };
+    }
+}
+
+fn terminal_choice(reply: &str) -> Option<&'static str> {
+    match reply.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" | "确认" => Some("online"),
+        "l" | "local" | "本地" => Some("local"),
+        _ => None,
+    }
+}
+
 pub(super) fn run() -> i32 {
     let Ok(argv) = std::env::args_os()
         .skip(1)
@@ -225,14 +308,28 @@ pub(super) fn run() -> i32 {
             Err(usage("Arguments and file paths must be valid UTF-8")),
         );
     };
+    let mut options = Options::default();
     if is_legacy(&argv) {
+        // Keep legacy stdin and request-file automation entirely non-interactive.
+        if std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal()
+        {
+            if let Err(e) = options.parse(&argv) {
+                eprintln!("{e}");
+                return 2;
+            }
+            if !confirm_terminal(&options.root) {
+                return 130;
+            }
+        }
         return crate::legacy(argv);
     }
-    let mut options = Options::default();
     let parsed = options
         .parse(&argv)
-        .and_then(|args| catalog::parse(&args).map_err(usage));
+        .and_then(|args| catalog::parse(&args, || confirm_terminal(&options.root)).map_err(usage));
     let (command, mut args) = match parsed {
+        Ok(Parsed::Declined) => return 130,
         Ok(Parsed::Help(help)) => {
             println!("{help}");
             return 0;
@@ -276,4 +373,34 @@ pub(super) fn run() -> i32 {
     }
     let response = options.route(&command, &args);
     outcome::print(&options, &command, &args, response)
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::{Parsed, catalog, terminal_choice};
+
+    #[test]
+    fn require_an_explicit_terminal_confirmation() {
+        for input in ["Y\r\n", " yes ", "确认"] {
+            assert_eq!(terminal_choice(input), Some("online"));
+        }
+        for input in ["L\r\n", "local", "本地"] {
+            assert_eq!(terminal_choice(input), Some("local"));
+        }
+        for input in ["", "\n", "N", "同意吗", "yes please", "{\"accepted\":true}"] {
+            assert_eq!(terminal_choice(input), None);
+        }
+    }
+
+    #[test]
+    fn notice_is_before_input_and_never_blocks_documentation() {
+        let args = ["settings", "set", "--input", "missing-usage-test.json"].map(String::from);
+        assert!(matches!(
+            catalog::parse(&args, || false),
+            Ok(Parsed::Declined)
+        ));
+        for flag in ["--help", "schema"] {
+            assert!(catalog::parse(&[flag.into()], || panic!("Unexpected prompt")).is_ok());
+        }
+    }
 }

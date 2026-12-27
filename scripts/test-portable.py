@@ -27,7 +27,15 @@ def test_release(work, exe, tak_fixture, mp3_fixture):
     assert hashlib.sha256(license_text).hexdigest() == "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
     notices = (exe.parent / "THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
     assert "AGPL-3.0-only" in notices and "music-tag-taglib" in notices
-    print("PASS AGPL-3.0-only license and component notices", flush=True)
+    for filename in ("COPYRIGHT.md", "COPYRIGHT.en.md", "PRIVACY.md"):
+        text = (exe.parent / filename).read_text(encoding="utf-8-sig")
+        assert "mailto:report@bqiu.net" in text
+        if filename.startswith("COPYRIGHT"):
+            assert "AGPL-3.0-only" in text and "vinlxc" in text and "11347744.html" in text
+    assert "report@bqiu.net" in notices
+    skill = (exe.parent / "skills/riffden/SKILL.md").read_text(encoding="utf-8-sig")
+    assert "report@bqiu.net" in skill and "先告知用户" in skill
+    print("PASS AGPL-3.0-only license and component notices, third-party content and contact", flush=True)
     specs = {}
     checked = set()
 

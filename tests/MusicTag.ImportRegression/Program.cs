@@ -28,6 +28,8 @@ if (!OperatingSystem.IsWindows())
     ("startup updates respect the setting, ignored versions and offline failures", StartupUpdatesRespectPreferences),
     ("manual update failure clears the last successful release link", ManualUpdatesClearOldResults),
     ("artwork retries can switch sources without changing the original candidate", OtherCoverSource),
+    ("original pages are limited to provider-matched public HTTPS metadata", OriginalSourcePages),
+    ("online credits follow accepted fields and pending exports without changing tags", AppliedOnlineCredits),
     ("window, update, naming and filter preferences survive reopening settings", DesktopPreferencesRoundtrip)
 ];
 
@@ -430,6 +432,100 @@ static Task OtherCoverSource()
         && SearchResult.OtherCoverSource([], 0) is null, "Cannot retry without a different source and active selection");
     Equal("first", candidates[0].CoverUrl!, "Selecting an alternative overwrote the original");
     return Task.CompletedTask;
+}
+
+static Task OriginalSourcePages()
+{
+    const string store = "https://music.apple.com/us/album/example/123?i=456&uo=4";
+    foreach (var (provider, url) in new[]
+    {
+        ("itunes", store),
+        ("itunes", "https://itunes.apple.com/jp/album/%E4%BE%8B/id123?mt=1"),
+        ("musicbrainz", "https://musicbrainz.org/recording/11111111-2222-4333-8444-555555555555"),
+        ("netease", "https://music.163.com/song?id=42"),
+        ("qq", "https://y.qq.com/n/ryqq/songDetail/Track123"),
+        ("kugou", "https://www.kugou.com/song/#hash=00112233445566778899aabbccddeeff"),
+        ("kugou", "https://www.kugou.com/yy/album/single/123.html"),
+        ("kuwo", "https://www.kuwo.cn/play_detail/123"),
+        ("lastfm", "https://www.last.fm/music/Artist+One/_/Fixture+Song"),
+        ("vgmdb", "https://vgmdb.net/album/42")
+    })
+        Equal(url, SourceAttribution.Link(provider, url)?.OriginalString ?? "", "Original metadata link changed");
+
+    var credential = new UriBuilder(store) { UserName = "fixture" };
+    foreach (var (provider, url) in new[]
+    {
+        ("unknown", store), ("qq", store), ("itunes", credential.Uri.AbsoluteUri),
+        ("itunes", "http://music.apple.com/us/album/example/123"),
+        ("itunes", "https://music.apple.com.external.invalid/us/album/example/123"),
+        ("itunes", "https://music.apple.com:444/us/album/example/123"),
+        ("itunes", "https://music.apple.com/us/album/example/123?redirect=x"),
+        ("itunes", "https://music.apple.com/us/album/%2e%2e/123"),
+        ("itunes", "https://music.apple.com/us/album/title%2fpart/123"),
+        ("musicbrainz", "https://coverartarchive.org/release/11111111-2222-4333-8444-555555555555/front"),
+        ("netease", "https://music.163.com/song/media/outer/url?id=42"),
+        ("qq", "https://y.qq.com/n/ryqq/songDetail/item.mp3"),
+        ("qq", "https://y.gtimg.cn/music/photo_new/example.jpg"),
+        ("kugou", "file:///tmp/test.html"),
+        ("kuwo", "https://www.kuwo.cn/play_detail/1#redirect"),
+        ("lastfm", "https://www.last.fm/music/Artist/_/test%2Emp3"),
+        ("lastfm", "https://www.last.fm/music/Artist/+images"),
+        ("vgmdb", "https://vgmdb.net/album/42/download")
+    })
+        Check(SourceAttribution.Link(provider, url) is null, $"Unexpected {provider} source page");
+
+    var candidate = new SearchResult { Provider = "lastfm", Title = "Fixture", Url = "https://www.last.fm/music/Artist/_/Fixture" };
+    const string credit = "Music data provided by Last.fm.";
+    Check(candidate.Subtitle.Contains(credit) && new BatchMatch { Candidate = candidate }.MatchInfo.Contains(credit),
+        "Last.fm credit missing from search or matching");
+    var encoded = JsonSerializer.SerializeToElement(candidate);
+    Check(!encoded.TryGetProperty(nameof(SearchResult.SourcePage), out _) && !encoded.GetRawText().Contains(credit),
+        "UI-only links or credits were added to the candidate protocol");
+    return Task.CompletedTask;
+}
+
+static async Task AppliedOnlineCredits()
+{
+    using var f = await Fixture.CreateAsync();
+    await f.Vm.SelectAsync([f.Vm.Files.First()]);
+    var candidate = new SearchResult
+    {
+        Provider = "itunes", Id = "42", Title = "Fixture",
+        Url = "https://music.apple.com/us/album/example/123?i=42&uo=4"
+    };
+    var options = new OnlineApplicationOptions();
+    foreach (var option in options.Fields) option.Enabled = option.Key is "GENRE" or "COVER";
+    options.Field("GENRE").Overwrite = true;
+    options.Field("COVER").WriteMode = "file";
+    f.Vm.SearchResults.Add(new SearchResult { Provider = "qq", Id = "Other", Url = "https://y.qq.com/n/ryqq/songDetail/Other" });
+    var preview = new OnlinePreviewResponse
+    {
+        Updates = new() { ["TITLE"] = ["Skipped title"], ["GENRE"] = ["Fixture genre"] },
+        Exports = [new OnlineExport { Field = "COVER", Picture = new Picture { Data = [1] } }],
+        FieldSources = new()
+        {
+            ["TITLE"] = JsonSerializer.SerializeToElement(new { provider = "lastfm", id = "ignored" }),
+            ["GENRE"] = JsonSerializer.SerializeToElement(new { provider = "itunes", id = "42" }),
+            ["COVER"] = JsonSerializer.SerializeToElement(new { provider = "qq", id = "CoverTrack" })
+        }
+    };
+    f.Core.Handlers["online_preview"] = _ => Task.FromResult<object>(preview);
+    IReadOnlyList<SourceAttribution.AppliedField> credits = [];
+    await f.Vm.ApplySearchAsync(candidate, options, true, fields => credits = fields);
+    NoError(f.Vm);
+    Equal(2, credits.Count, "Skipped fields must not receive credit");
+    var tag = credits.Single(row => row.Key == "GENRE");
+    var export = credits.Single(row => row.Key == "COVER");
+    Check(tag.Provider == "itunes" && tag.Page?.OriginalString == candidate.Url, "Apple store page lost");
+    Check(export.Provider == "qq" && export.Page is null && export.Destination != tag.Destination,
+        "File-only cover inherited the selected provider, a mismatched ID, or the tag action");
+    Equal(1, f.Vm.PendingExportCount, "The source display altered the export plan");
+    Equal("Fixture genre", f.Vm.Fields.Single(field => field.Key == "GENRE").Value, "Credit text leaked into the tag");
+    Check(!f.Vm.OperationDetails.Any(line => line.Contains("Last.fm")), "Skipped source attributed");
+    preview.Cancelled = true;
+    bool reported = false;
+    await f.Vm.ApplySearchAsync(candidate, options, true, _ => reported = true);
+    Check(!reported, "Cancelled preview presented applied fields");
 }
 
 static async Task DesktopPreferencesRoundtrip()

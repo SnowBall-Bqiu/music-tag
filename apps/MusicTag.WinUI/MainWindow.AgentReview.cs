@@ -57,7 +57,7 @@ public sealed partial class MainWindow
                 await EnsureAgentReviewSurfaceAsync("search");
                 var result = await AgentCoreAsync(command, args);
                 token.ThrowIfCancellationRequested();
-                ShowAgentOnlinePreview(result);
+                ShowAgentOnlinePreview(result, args);
                 return result;
             }
 
@@ -83,9 +83,12 @@ public sealed partial class MainWindow
                 await EnsureAgentReviewSurfaceAsync("compose");
                 if (!ViewModel.SingleSelection)
                 {
+                    ViewModel.SourceMergeRows.Clear();
+                    ViewModel.SourceMergeCandidates.Clear();
+                    RefreshAgentReviewSurface();
                     var result = await AgentCoreAsync(command, args);
                     token.ThrowIfCancellationRequested();
-                    ShowAgentOnlinePreview(result);
+                    ShowAgentOnlinePreview(result, args);
                     return result;
                 }
                 var selected = (args["selected"] as JsonArray)?.Deserialize<SearchResult[]>(CoreClient.JsonOptions);
@@ -579,6 +582,7 @@ public sealed partial class MainWindow
     {
         if (_agentReviewSurface is not null && _agentReviewSurfaceKind == kind)
         {
+            _agentPreviewDetails?.Children.Clear();
             RefreshAgentReviewSurface();
             if (_matchReviewWindow is null) _agentReviewSurface.Activate();
             return;
@@ -592,25 +596,67 @@ public sealed partial class MainWindow
         }
     }
 
-    private TextBlock? _agentPreviewDetails;
+    private StackPanel? _agentPreviewDetails;
 
-    private void ShowAgentOnlinePreview(JsonElement result)
+    private void ShowAgentOnlinePreview(JsonElement result, JsonObject args)
     {
-        if (_agentPreviewDetails is null) return;
-        var lines = new List<string>();
+        if (_agentPreviewDetails is not { } panel) return;
+        panel.Children.Clear();
+        IEnumerable<SearchResult> records = ViewModel.SearchResults;
+        if (args["candidate"] is JsonObject candidate)
+            records = records.Prepend(new SearchResult
+            {
+                Provider = ReviewText(candidate, "provider") ?? "", Id = ReviewText(candidate, "id") ?? "",
+                Url = ReviewText(candidate, "url")
+            });
+        if (result.TryGetProperty("selected", out var selected) && selected.ValueKind == JsonValueKind.Array)
+        {
+            // Avoid a second copy of every candidate's full lyric text.
+            static string? Read(JsonElement item, string key) =>
+                item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            records = selected.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object)
+                .Select(item => new SearchResult
+                {
+                    Provider = Read(item, "provider") ?? "", Id = Read(item, "id") ?? "", Url = Read(item, "url")
+                }).ToArray();
+        }
+
+        result.TryGetProperty("field_sources", out var sources);
+        var shown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddText(string text) => panel.Children.Add(new TextBlock
+            { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        void AddSource(string field)
+        {
+            if (!shown.Add(field)) return;
+            var credit = sources.ValueKind == JsonValueKind.Object && sources.TryGetProperty(field, out var source)
+                ? FieldCredit.ForField(source, records, field == "COVER") : FieldCredit.Unknown;
+            var line = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+            FieldCreditView.Set(line, credit, field);
+            panel.Children.Add(line);
+        }
         if (result.TryGetProperty("updates", out var updates) && updates.ValueKind == JsonValueKind.Object)
         {
             foreach (var field in updates.EnumerateObject())
             {
-                if (field.Value.ValueKind == JsonValueKind.Array)
-                    lines.Add($"{field.Name}  {string.Join(" / ", field.Value.EnumerateArray().Select(value => value.ToString()))}");
+                if (field.Value.ValueKind != JsonValueKind.Array) continue;
+                AddSource(field.Name);
+                AddText(string.Join(" / ", field.Value.EnumerateArray().Select(value => value.ToString())));
             }
         }
+        if (result.TryGetProperty("pictures", out var pictures) && pictures.ValueKind == JsonValueKind.Array && pictures.GetArrayLength() > 0)
+        {
+            AddSource("COVER");
+            AddText(L10n.F("{0} 张封面", pictures.GetArrayLength()));
+        }
+        if (result.TryGetProperty("exports", out var exports) && exports.ValueKind == JsonValueKind.Array && exports.GetArrayLength() > 0)
+        {
+            foreach (var output in exports.EnumerateArray())
+                if (output.TryGetProperty("field", out var key) && key.GetString() is { } field) AddSource(field);
+            AddText(L10n.F("准备输出 {0} 个旁挂文件。", exports.GetArrayLength()));
+        }
+        if (shown.Count == 0) AddText(L10n.T("预览没有可写入的字段。"));
         if (result.TryGetProperty("warnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array)
-            lines.AddRange(warnings.EnumerateArray().Select(value => value.ToString()));
-        if (result.TryGetProperty("exports", out var exports) && exports.ValueKind == JsonValueKind.Array)
-            lines.Add(L10n.F("准备输出 {0} 个旁挂文件。", exports.GetArrayLength()));
-        _agentPreviewDetails.Text = lines.Count == 0 ? L10n.T("预览没有可写入的字段。") : string.Join(Environment.NewLine, lines);
+            foreach (var warning in warnings.EnumerateArray()) AddText(L10n.Message(warning.ToString()));
     }
 
     private void ShowAgentReviewSurface(string kind, string title, UIElement body, Action refresh)
@@ -626,7 +672,7 @@ public sealed partial class MainWindow
         stack.Children.Add(header);
         stack.Children.Add(status);
         stack.Children.Add(body);
-        _agentPreviewDetails = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        _agentPreviewDetails = new StackPanel { Spacing = 4 };
         stack.Children.Add(_agentPreviewDetails);
         window.Content = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var handle = WinRT.Interop.WindowNative.GetWindowHandle(window);

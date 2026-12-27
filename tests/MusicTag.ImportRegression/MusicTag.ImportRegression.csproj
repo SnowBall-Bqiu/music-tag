@@ -9,4 +9,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <Import Project="../ViewModel.props" />
+  <ItemGroup>
+    <Compile Include="../../apps/MusicTag.WinUI/SourceAttribution.cs" Link="Production/SourceAttribution.cs" />
+  </ItemGroup>
 </Project>

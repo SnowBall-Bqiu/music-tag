@@ -5,6 +5,7 @@ mod commands;
 use commands::COMMANDS;
 
 pub(super) enum Parsed {
+    Declined,
     Help(String),
     Schema(Value),
     Run { command: String, args: Value },
@@ -337,7 +338,7 @@ pub(super) fn requires_desktop(operation: &str) -> bool {
         .any(|command| command.operation == operation && command.desktop_only())
 }
 
-pub(super) fn parse(args: &[String]) -> Result<Parsed, String> {
+pub(super) fn parse(args: &[String], before_run: impl FnOnce() -> bool) -> Result<Parsed, String> {
     if args.is_empty() {
         return Ok(Parsed::Help(help(&[])?));
     }
@@ -365,6 +366,9 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, String> {
             format!("Unknown command: {phrase}. Run music-tag-cli --help.")
         }
     })?;
+    if !before_run() {
+        return Ok(Parsed::Declined);
+    }
     Ok(Parsed::Run {
         command: command.operation.to_owned(),
         args: Value::Object(parse_arguments(command, &args[consumed..])?),
@@ -900,7 +904,7 @@ mod tests {
 
     fn run(args: &[&str]) -> (String, Value) {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-        match parse(&args).unwrap() {
+        match parse(&args, || true).unwrap() {
             Parsed::Run { command, args } => (command, args),
             _ => panic!("expected an executable command"),
         }

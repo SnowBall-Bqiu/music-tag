@@ -62,7 +62,7 @@ COPY --from=bridge /deps/zlib-1.3.2/LICENSE ./licenses/zlib/
 COPY crates/music-tag-core/licenses/opencc-fmmseg/ ./licenses/OpenCC/
 COPY skills/riffden/ ./skills/riffden/
 COPY scripts/linux-usage.md ./README.md
-COPY LICENSE scripts/THIRD-PARTY-NOTICES.txt ./
+COPY LICENSE COPYRIGHT.md COPYRIGHT.en.md PRIVACY.md scripts/THIRD-PARTY-NOTICES.txt ./
 COPY scripts/receipt_schema.py scripts/test-linux.py scripts/test-portable.py scripts/test-protection.py scripts/test-formats.py /tests/
 COPY docs/riffden-audit-repro.py /docs/
 COPY --from=tests /deps/fixtures/ /tests/fixtures/
