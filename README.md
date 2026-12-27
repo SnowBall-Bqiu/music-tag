@@ -10,13 +10,15 @@ Rust 负责音频标签、在线资料、文件操作、备份、历史及设置
 
 桌面和 CLI 共用逐曲歌词与封面处理、改名和整批撤销、TAK 读写清空、MP3 原始字节修复及公开曲目 ID 关联。使用 `batch preview` 生成逐曲方案，核对后把选中行交给 `batch apply`。用 `batch history` 查找保存或改名记录，`batch check ID` 按需核验音频、备份和旁挂，再用 `batch undo ID` 恢复安全项。发生冲突时保留外部改动，解决冲突后可用原 ID 重试。
 
-桌面列表中按 F2 修改单曲文件名，回车提交，Esc 取消。改名同步歌词和图片的开关与批量命名共用。使用 [2026 年 12 月修复与统一验收记录](docs/riffden-fixes-2026-12-27.md) 查阅逐项证据。[能力表](docs/capabilities.md)随 CLI 目录生成。
+桌面列表中按 F2 修改单曲文件名，回车提交，Esc 取消。改名同步歌词和图片的开关与批量命名共用。可查阅 [95 条修复与 31 项计划对照](docs/riffden-fixes-2026-12-27.md) 和 [发布前复验、已知限制与下载](docs/riffden-release-recheck-2026-12-27.md)。[能力表](docs/capabilities.md)随 CLI 目录生成。
 
 ### Linux x64
 
 在支持 Linux 容器的 Docker Desktop 中执行 `./scripts/build-linux.ps1`。脚本从项目中读取源码和依赖，构建并测试 Linux x86_64 独立 CLI，在 `dist/releases/Riffden-版本-linux-x64-时间/` 生成 `MusicTag-Linux-x64/`、`.tar.gz` 以及 SHA-256 校验文件。发布到 Linux 时使用压缩包以保留执行权限。具体要求见 [Linux 使用说明](scripts/linux-usage.md)。
 
 Linux 使用显式文件路径，支持扫描、标签和歌词读写、匹配、重命名、归档、备份撤销与任务控制。`schema` 的 `available` 标明当前平台能力。桌面选区、播放器和回收站仅在 Windows 提供。标签、文件名及译文的简繁转换在两端共用 OpenCC。
+
+运行 `./music-tag-cli update check` 查询 GitHub 上的稳定版。提示域名只解析到回环地址时，请在运行程序的环境里检查 `api.github.com` 的解析和代理设置。容器中的 `127.0.0.1` 指向容器自身。程序不会改写 hosts 或关闭证书校验。网络暂不可用时可继续整理本地文件。
 
 ### Windows x64
 
@@ -87,7 +89,7 @@ Windows x64 构建需要 .NET 10 SDK、Rust MSVC 工具链、Visual Studio C++ B
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -Configuration Debug
 ```
 
-构建与验收分开运行。Windows 每次使用 `dist/releases/Riffden-版本-win-x64-配置-时间/` 独立目录，可用 `-PackageDirectory` 指定新的或空的输出目录。只分发脚本检查后生成的同名 `.zip` 和 `.zip.sha256`。解压后运行 `MusicTag.WinUI.exe`。不要重新压缩运行过的便携目录，其中可能含设置、密钥、数据库和音频备份。升级时关闭旧版，完整备份原目录，在单独目录解压新版，再将旧版设置、数据库、备份和待恢复记录一起迁入，保留原目录直到确认恢复功能正常。
+构建与验收分开运行。Windows 每次使用 `dist/releases/Riffden-版本-win-x64-配置-时间/` 独立目录，可用 `-PackageDirectory` 指定新的或空的输出目录。正式分发请使用 `Release` 配置生成的同名 `.zip` 和 `.zip.sha256`。该配置在编译时替换本机路径，打包前会核对程序中是否仍有本机目录。解压后运行 `MusicTag.WinUI.exe`。不要重新压缩运行过的便携目录，其中可能含设置、密钥、数据库和音频备份。升级时关闭旧版，完整备份原目录，在单独目录解压新版，再将旧版设置、数据库、备份和待恢复记录一起迁入，保留原目录直到确认恢复功能正常。
 
 发布目录必须包含 `App.xbf`、`MainWindow.xbf`、`MatchReviewWindow.xbf` 和 `MusicTag.WinUI.pri`，它们是主界面和播放器所需的编译资源。项目已显式将 WinUI 生成资源纳入 `dotnet publish`，构建脚本会检查四个文件非空，避免出现编译成功但发布程序启动即退出的情况。
 

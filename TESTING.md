@@ -2,7 +2,7 @@
 
 ## 2026-12-27 当前验收入口
 
-[逐项修复和验收记录](docs/riffden-fixes-2026-12-27.md)覆盖本轮问题和原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。下方 11 月及更早记录保留当时的版本和测试结果。
+[发布前复验](docs/riffden-release-recheck-2026-12-27.md)记录最新发行归档、实网结果和仍受环境限制的部分。[逐项修复表](docs/riffden-fixes-2026-12-27.md)覆盖 95 条问题和 31 项原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。下方 11 月及更早记录保留当时的版本和测试结果。
 
 请在干净检出目录运行下列 PowerShell 命令。Windows x64 需要项目所用的 Rust、.NET 10、VS C++ 工具链及 Python 3.10 以上版本。用仓库工作目录以外的 Python 环境安装独立解析器，避免改动已有环境。TagLib 测试素材解压到 `.build/deps`，所有写入都使用临时副本。
 
@@ -11,6 +11,7 @@ cargo fetch --locked
 dotnet restore apps/MusicTag.WinUI/MusicTag.WinUI.csproj -r win-x64 -p:Platform=x64 --locked-mode
 dotnet restore tests/MusicTag.ImportRegression/MusicTag.ImportRegression.csproj --locked-mode
 dotnet restore tests/MusicTag.InteropRegression/MusicTag.InteropRegression.csproj --locked-mode
+dotnet restore tests/MusicTag.PlaybackFixtures/MusicTag.PlaybackFixtures.csproj --locked-mode
 ./scripts/build-native.ps1
 python scripts/check-localization.py
 cargo fmt --all -- --check
@@ -38,9 +39,12 @@ python docs/riffden-audit-repro.py $cli --strict --during-write --fixtures $tak 
 ```
 
 - 每次发布使用新的空目录。`-Offline` 的原生依赖需要已校验的源码归档，Rust 单元测试会使用本机回环 HTTP 服务器。真实本地四首 FLAC 的回归可加 `-TestFilesDirectory`，只对测试副本写入。仓库、容器及压缩包不含私人素材。
+- Windows Release 构建会对 Rust 依赖路径、账户目录和项目目录做路径重映射。打包阶段对应用自身的可执行文件和动态库检查 UTF-8、UTF-16 两种编码的本机目录。`test-package-guards.ps1` 覆盖 11 类个人文件、6 例二进制路径和已有目录或归档保护。调试配置保留源码定位信息，仅供开发使用。
 - `test-protection.py` 需要允许在临时目录创建硬链接和本机互斥锁。在 Windows 上，若临时目录和工作目录位于不同 NTFS 卷，会额外核对真实跨卷移动及两份文件的备用数据流。Linux 在 `/dev/shm` 可用时验证跨文件系统的用户扩展属性。
 - 桌面脚本只操作自己创建的副本，需要交互式 Windows 会话。`-Extended` 会启动并重开测试软件，在测试窗口执行键盘与控件操作，导入一万首临时静音文件。`-Explorer` 会在资源管理器打开临时目录并选中测试文件。另加 `-Recycle` 会将一个本次新建的 WAV 移入系统回收站，按随机文件名、原始目录和大小确认后还原，要求回收站可用。它不会清空回收站。
+- 完整桌面验收运行 `./scripts/test-cli-desktop.ps1 -PackageDirectory $package -Extended -Explorer -Recycle -Platform`。其中 `-Platform` 检查托盘退出与草稿保护、设置落盘、全选与半选、三种窗口尺寸、实际显示器切换、默认图片查看器的四色图和五种格式的静音定位。它使用 Windows 系统媒体组件、桌面自动化和已配置的本地 PNG 查看器。视当前设备和解码器而定，运行前请完成系统应用的首次使用设置。测试不会修改系统音量、分辨率或缩放设置。
 - 实网单独执行 `python scripts/test-live-metadata.py $cli`。它使用内置测试关键词、空的凭据目录、公开元数据和封面，不请求音频或歌词，不上传用户文件。请按返回的每个来源状态判读结果，脚本正常退出不代表所有服务均可达。
+- 用 `python scripts/test-live-metadata.py $cli --release-check` 单独验证稳定版查询与专辑图片。要求 GitHub 返回可识别的结果，并从直接专辑候选下载图片，导出再导入后字节必须相同。只有歌曲回退候选、空响应或连接错误都会让这一步失败。独立验收分支的推送会在 GitHub 托管 Linux 环境自动执行此项。
 - Windows 与 Linux 共同的离线验证还包括原始复现器、设置迁移、故障恢复和命令回执。Linux 容器内以普通用户运行解包后的 CLI。详见 [.github/workflows/verification.yml](.github/workflows/verification.yml) 及[本轮记录](docs/riffden-fixes-2026-12-27.md)。
 
 ## 2026-11-08 品牌更新
