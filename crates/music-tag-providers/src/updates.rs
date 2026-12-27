@@ -70,45 +70,69 @@ async fn latest() -> Result<Option<Value>, String> {
         })
         .as_ref()
         .map_err(Clone::clone)?;
-    let _network = super::network::acquire().await?;
-    let response = client
-        .get(ENDPOINT)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2026-03-10")
-        .send()
-        .await
-        .map_err(|error| {
-            if let Some(issue) = super::certificate_issue(&error) {
-                format!("GitHub：{issue}")
-            } else if error.is_timeout() {
-                "检查更新超时，请稍后重试".to_owned()
-            } else if error.is_connect() {
-                "无法连接 GitHub 更新服务，请检查网络".to_owned()
-            } else {
-                "GitHub 更新请求失败".to_owned()
-            }
-        })?;
-    let status = response.status();
-    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-    {
-        return Err("GitHub 暂时限制匿名请求，请稍后重试；无需登录即可检查公开发行版本".into());
-    }
-    if status.is_redirection() {
-        return Err("GitHub 更新端点发生重定向，未向其他仓库发起请求".into());
-    }
-    let value = if status == reqwest::StatusCode::NOT_FOUND {
-        None
-    } else {
-        let bytes = super::read_limited(response, 1024 * 1024).await?;
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "GitHub 更新服务未返回有效 JSON")?;
-        if !value.is_object() {
-            return Err("GitHub 发行信息不是有效对象".into());
-        }
-        Some(value)
-    };
+    let value = fetch_release(client, ENDPOINT).await?;
     *cache = Some((Instant::now(), value.clone()));
     Ok(value)
+}
+
+pub(super) async fn fetch_release(
+    client: &Client,
+    endpoint: &str,
+) -> Result<Option<Value>, String> {
+    use super::http::{Failure, get};
+    use reqwest::StatusCode;
+
+    let request = client
+        .get(endpoint)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2026-03-10");
+    let bytes = match get(request, "github", 1024 * 1024, Duration::from_secs(12)).await {
+        Ok(bytes) => bytes,
+        Err(Failure::Status(StatusCode::NOT_FOUND, _)) => return Ok(None),
+        Err(Failure::Status(StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS, _)) => {
+            return Err("GitHub 暂时限制匿名请求，请稍后重试；无需登录即可检查公开发行版本".into());
+        }
+        Err(Failure::Status(status, _)) if status.is_redirection() => {
+            return Err("GitHub 更新端点发生重定向，未向其他仓库发起请求".into());
+        }
+        Err(Failure::Transport(error)) if error.is_connect() => {
+            if let Some(issue) = super::certificate_issue(&error) {
+                return Err(format!("GitHub：{issue}"));
+            }
+            if endpoint == ENDPOINT && github_on_loopback().await {
+                return Err("无法连接 GitHub 更新服务。api.github.com 仅解析到本机回环地址，请检查 hosts、容器 DNS 和本地代理是否可用".into());
+            }
+            return Err(format!("GitHub 更新服务：{}", super::network_error(error)));
+        }
+        Err(error) => return Err(format!("GitHub 更新服务：{}", error.message())),
+    };
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "GitHub 更新服务未返回有效 JSON")?;
+    if !value.is_object() {
+        return Err("GitHub 发行信息不是有效对象".into());
+    }
+    Ok(Some(value))
+}
+
+// Diagnostic only. A working local proxy must still be allowed. Never replace
+// the system resolver, redirect to another host or log proxy values.
+async fn github_on_loopback() -> bool {
+    if ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+    {
+        return false;
+    }
+    let lookup = tokio::net::lookup_host(("api.github.com", 443));
+    match tokio::time::timeout(Duration::from_millis(500), lookup).await {
+        Ok(Ok(addresses)) => only_loopback(addresses.map(|addr| addr.ip())),
+        _ => false,
+    }
+}
+
+fn only_loopback(mut addresses: impl Iterator<Item = std::net::IpAddr>) -> bool {
+    addresses.next().is_some_and(|addr| addr.is_loopback())
+        && addresses.all(|addr| addr.is_loopback())
 }
 
 fn stable_version(value: &str) -> Option<[u64; 3]> {
@@ -160,6 +184,17 @@ fn release_url(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_diagnostic_requires_a_nonempty_local_only_answer() {
+        let local = std::net::Ipv4Addr::LOCALHOST.into();
+        let v6 = std::net::Ipv6Addr::LOCALHOST.into();
+        let other = std::net::Ipv4Addr::new(192, 0, 2, 5).into();
+        assert!(only_loopback([local, v6].into_iter()));
+        assert!(!only_loopback([local, other].into_iter()));
+        assert!(!only_loopback([other, v6].into_iter()));
+        assert!(!only_loopback(std::iter::empty()));
+    }
 
     #[test]
     fn only_a_newer_stable_release_constitutes_an_update() {

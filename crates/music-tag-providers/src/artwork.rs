@@ -21,7 +21,14 @@ fn parse_item(provider: &str, kind: &str, row: &Value) -> Option<SearchResult> {
         }
         "musicbrainz" => {
             let id = text(row, "id");
-            if !valid_mbid(&id) {
+            // A known missing front image should not become a broken link.
+            // Search responses without this field are still usable.
+            if !valid_mbid(&id)
+                || row
+                    .pointer("/cover-art-archive/front")
+                    .and_then(Value::as_bool)
+                    == Some(false)
+            {
                 return None;
             }
             result.album = text(row, "title");
@@ -377,6 +384,15 @@ pub async fn search_artwork(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn musicbrainz_omits_releases_known_to_have_no_front_art() {
+        let mut item = json!({"id":"01ab23cd-1234-4567-8090-badcafe01234",
+            "title":"Album","cover-art-archive":{"front":false,"back":true}});
+        assert!(parse_item("musicbrainz", "album", &item).is_none());
+        item["cover-art-archive"]["front"] = json!(true);
+        assert!(parse_item("musicbrainz", "album", &item).is_some());
+    }
 
     #[test]
     fn direct_artwork_shapes_never_masquerade_as_tracks() {

@@ -2,6 +2,7 @@
 import argparse
 import base64
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,63 @@ import wave
 import receipt_schema
 
 
-def main(exe):
+def artwork_probe(call, root, kind, providers):
+    query = "Piano" if kind == "song" else "Mozart"
+    reply = call("cover", "search", query, "--kind", kind, body={"providers": providers})
+    data = reply.get("data") or {}
+    rows = data.get("results", [])
+    modes = data.get("search_modes", {})
+    counts = Counter(row["provider"] for row in rows)
+    assert len(rows) == len({row["cover_url"] for row in rows})
+    accepted = {"song": {"song"}, "album": {"album"}, "artist": {"artist", "artist_albums"}}[kind]
+    # A song-filter fallback is useful in the app, but cannot verify a direct lookup.
+    direct = [row for row in rows if modes.get(row["provider"]) in accepted]
+    attempts = []
+    verified = None
+    extensions = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
+    for row in direct:
+        provider = row["provider"]
+        assert provider in providers
+        if kind != "song":
+            assert row["id"].startswith(f"artwork:{kind}:")
+        cover = call("cover", "download", row["cover_url"])
+        if not cover.get("ok"):
+            attempts.append({"provider": provider, "error": cover.get("error")})
+            continue
+        picture = cover["data"]
+        mime = picture["mime_type"]
+        blob = base64.b64decode(picture["data"], validate=True)
+        assert blob
+        image = root / f"{kind}.{extensions[mime]}"
+        call("cover", "export", image, body={"picture": picture}, required=True)
+        assert image.read_bytes() == blob
+        decoded = call("cover", "import", image, required=True)["data"]
+        assert decoded["mime_type"] == mime and base64.b64decode(decoded["data"], validate=True) == blob
+        verified = {"provider": provider, "mode": modes[provider], "mime_type": mime, "bytes": len(blob),
+                    "sha256": hashlib.sha256(blob).hexdigest(), "round_trip": True}
+        break
+    print(json.dumps({"kind": kind, "status": reply["status"], "counts": dict(counts),
+                      "modes": modes, "direct_candidates": len(direct), "failed_downloads": attempts,
+                      "image_checked": verified["provider"] if verified else "none", "verified": verified,
+                      "errors": data.get("errors", reply.get("error"))}, ensure_ascii=False), flush=True)
+    return verified is not None
+
+
+def update_probe(call, version, checked):
+    update = call("update", "check")
+    detail = update.get("data") or {}
+    print(json.dumps({"update_check": update["status"], "status": detail.get("status"),
+                      "current_version": detail.get("current_version"), "available": detail.get("available"),
+                      "error": update.get("error"), "checked": sorted(checked)}, ensure_ascii=False), flush=True)
+    if not update.get("ok"):
+        return False
+    assert detail["current_version"] == version
+    assert detail["available"] is (detail["status"] == "update_available")
+    assert detail["url"].startswith("https://github.com/SnowBall-Bqiu/music-tag/releases")
+    return detail["status"] in {"no_release", "up_to_date", "update_available"}
+
+
+def main(exe, release_check):
     with tempfile.TemporaryDirectory(prefix="riffden-metadata-") as directory:
         root = Path(directory).resolve()
         state = root / "app"
@@ -38,7 +95,9 @@ def main(exe):
                 receipt_schema.validate(specs[name], report, checked)
             return report
 
-        specs = receipt_schema.catalog(call("schema", required=True)["commands"])
+        schema = call("schema", required=True)
+        version = schema["capabilities"]["version"]
+        specs = receipt_schema.catalog(schema["commands"])
         info = call("info", required=True)["data"]
         if not state.samefile(info["data_directory"]):
             raise RuntimeError("The app did not select the test profile")
@@ -46,6 +105,14 @@ def main(exe):
         assert not call("settings", "get", required=True)["data"]["lastfm_key_configured"]
         call("settings", "set", body={"settings": {"online_search_limit": 4,
              "online_provider_search_limits": {"itunes": 2}, "providers": sources}}, required=True)
+        if release_check:
+            # One successful direct provider suffices. Do not query other services unnecessarily.
+            album = any(artwork_probe(call, root, "album", [source]) for source in ("itunes", "musicbrainz"))
+            updated = update_probe(call, version, checked)
+            if not (album and updated):
+                raise SystemExit(f"Live release verification failed (album={album}, update={updated})")
+            return
+
         track = root / "blank.wav"
         with wave.open(str(track), "wb") as stream:
             stream.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
@@ -81,33 +148,14 @@ def main(exe):
                              ensure_ascii=False), flush=True)
 
         for kind in ("song", "album", "artist"):
-            query = "Piano" if kind == "song" else "Mozart"
-            reply = call("cover", "search", query, "--kind", kind, body={"providers": ["itunes", "musicbrainz", "netease", "qq"]})
-            data = reply.get("data", {})
-            rows = data.get("results", [])
-            counts = Counter(row["provider"] for row in rows)
-            assert len(rows) == len({row["cover_url"] for row in rows})
-            opened = "none"
-            for row in rows[:3]:
-                # The CLI artwork endpoint permits image responses only.
-                cover = call("cover", "download", row["cover_url"])
-                if cover.get("ok"):
-                    value = cover["data"]
-                    assert value["mime_type"].startswith("image/") and base64.b64decode(value["data"], validate=True)
-                    opened = row["provider"]
-                    break
-            print(json.dumps({"kind": kind, "status": reply["status"], "counts": dict(counts),
-                              "modes": data.get("search_modes"), "image_checked": opened,
-                              "errors": data.get("errors", reply.get("error"))}, ensure_ascii=False), flush=True)
-        update = call("update", "check")
-        detail = update.get("data") or {}
-        print(json.dumps({"update_check": update["status"], "status": detail.get("status"),
-                          "current_version": detail.get("current_version"), "available": detail.get("available"),
-                          "error": update.get("error"), "checked": sorted(checked)}, ensure_ascii=False))
+            artwork_probe(call, root, kind, ["itunes", "musicbrainz", "netease", "qq"])
+        update_probe(call, version, checked)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
+    parser.add_argument("--release-check", action="store_true",
+                        help="Require a real GitHub response and a direct album image round trip")
     arguments = parser.parse_args()
-    main(arguments.cli.resolve(strict=True))
+    main(arguments.cli.resolve(strict=True), arguments.release_check)

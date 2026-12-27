@@ -3,6 +3,7 @@
 mod artwork;
 pub use artwork::search_artwork;
 mod flight;
+mod http;
 mod legacy_sources;
 mod network;
 mod response_cache;
@@ -492,14 +493,15 @@ async fn get_json(
     if url.starts_with("https://musicbrainz.org/ws/2/") {
         return musicbrainz_json(client, url, params).await;
     }
-    let _network = network::acquire_for(provider).await?;
-    let response = client
-        .get(url)
-        .query(params)
-        .send()
-        .await
-        .map_err(network_error)?;
-    read_json(response).await
+    let bytes = http::get(
+        client.get(url).query(params),
+        provider,
+        MAX_JSON_BYTES,
+        Duration::from_secs(25),
+    )
+    .await
+    .map_err(http::Failure::message)?;
+    parse_json(&bytes)
 }
 
 // MusicBrainz uses 503 for rate limits as well as temporary server overload.
@@ -555,32 +557,32 @@ async fn musicbrainz_json(
 }
 
 async fn fetch_musicbrainz_json(client: &Client, request_url: Url) -> Result<Value, String> {
-    tokio::time::timeout(Duration::from_secs(22), async {
-        for attempt in 0..3u32 {
-            let permit = network::acquire_for("musicbrainz").await?;
-            match client.get(request_url.clone()).timeout(Duration::from_secs(7)).send().await {
-                Ok(response) => {
-                    if matches!(response.status().as_u16(), 429 | 502 | 503 | 504) {
-                        let status = response.status().as_u16();
-                        if attempt == 2 { return Err(format!("MusicBrainz 暂时繁忙（HTTP {status}），请稍后重试；已有搜索资料仍可填入")); }
-                        let wait = response.headers().get("Retry-After").and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<u64>().ok()).unwrap_or(2u64 << attempt);
-                        if wait > 10 { return Err(format!("MusicBrainz 要求稍后重试（{wait} 秒），已有搜索资料仍可填入")); }
-                        drop(response);
-                        drop(permit);
-                        tokio::time::sleep(Duration::from_secs(wait.max(1))).await;
-                    } else {
-                        return read_json(response).await;
-                    }
-                }
-                Err(error) if attempt < 2 && (error.is_timeout() || error.is_connect()) && certificate_issue(&error).is_none() => {
-                    drop(permit);
-                    tokio::time::sleep(Duration::from_secs(2u64 << attempt)).await;
-                }
-                Err(error) => return Err(format!("MusicBrainz：{}", network_error(error))),
+    use http::Failure;
+    let bytes = http::get(
+        client.get(request_url).timeout(Duration::from_secs(7)),
+        "musicbrainz",
+        MAX_JSON_BYTES,
+        Duration::from_secs(22),
+    )
+    .await
+    .map_err(|failure| match failure {
+        Failure::Timeout => "MusicBrainz 请求超时，已停止等待；已有搜索资料仍可填入".to_owned(),
+        Failure::Status(status, wait) if matches!(status.as_u16(), 429 | 502..=504) => {
+            if let Some(wait) = wait.filter(|d| d.as_secs() > 10) {
+                format!(
+                    "MusicBrainz 要求稍后重试（{} 秒），已有搜索资料仍可填入",
+                    wait.as_secs()
+                )
+            } else {
+                format!(
+                    "MusicBrainz 暂时繁忙（HTTP {status}），请稍后重试；已有搜索资料仍可填入",
+                    status = status.as_u16()
+                )
             }
         }
-        unreachable!()
-    }).await.map_err(|_| "MusicBrainz 请求超时，已停止等待；已有搜索资料仍可填入".to_owned())?
+        error => format!("MusicBrainz：{}", error.message()),
+    })?;
+    parse_json(&bytes)
 }
 
 fn json_weight(v: &Value) -> usize {
@@ -643,11 +645,37 @@ fn certificate_issue(mut error: &(dyn std::error::Error + 'static)) -> Option<&'
     None
 }
 
+fn io_failure(mut error: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    use std::io::ErrorKind;
+    for _ in 0..16 {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                ErrorKind::ConnectionRefused => return Some("连接被拒绝，请检查网络或代理设置"),
+                ErrorKind::UnexpectedEof
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe => return Some("连接在响应完成前中断，请稍后重试"),
+                _ => (),
+            }
+            if let Some(inner) = io.get_ref() {
+                error = inner;
+                continue;
+            }
+        }
+        error = error.source()?;
+    }
+    None
+}
+
 fn network_error(error: reqwest::Error) -> String {
     if let Some(message) = certificate_issue(&error) {
         message.into()
     } else if error.is_timeout() {
         "请求超时，请稍后重试".into()
+    } else if error.is_redirect() {
+        "重定向次数过多或目标不符合访问规则".into()
+    } else if let Some(message) = io_failure(&error) {
+        message.into()
     } else if error.is_connect() {
         "无法连接数据源，请检查网络连接".into()
     } else if error.is_decode() || error.is_body() {
@@ -657,35 +685,19 @@ fn network_error(error: reqwest::Error) -> String {
     }
 }
 
-async fn read_json(response: Response) -> Result<Value, String> {
-    let bytes = read_limited(response, MAX_JSON_BYTES).await?;
-    serde_json::from_slice(&bytes)
+fn parse_json(bytes: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(bytes)
         .map_err(|_| "数据源未返回有效 JSON，接口可能已改变或需要登录".into())
 }
 
-async fn read_limited(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {
-    let status = response.status();
-    if !status.is_success() {
-        return Err(match status.as_u16() {
-            401 | 403 => "数据源拒绝匿名请求，可能需要凭据或触发了访问限制".into(),
-            429 => "数据源请求过于频繁，请稍后重试".into(),
-            _ => format!("数据源返回 HTTP {}", status.as_u16()),
-        });
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(format!("响应超过 {} 字节限制", limit));
-    }
-    let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-        if chunk.len() > limit.saturating_sub(data.len()) {
-            return Err(format!("响应超过 {} 字节限制", limit));
-        }
-        data.extend_from_slice(&chunk);
-    }
-    Ok(data)
+async fn read_json(response: Response) -> Result<Value, String> {
+    parse_json(&read_limited(response, MAX_JSON_BYTES).await?)
+}
+
+async fn read_limited(response: Response, limit: usize) -> Result<Vec<u8>, String> {
+    http::read(response, limit)
+        .await
+        .map_err(http::Failure::message)
 }
 
 fn parse_search(provider: &str, root: &Value, limit: usize) -> Result<Vec<SearchResult>, String> {
@@ -1321,19 +1333,7 @@ pub async fn download_cover(url: &str) -> Result<Vec<u8>, String> {
                 })
                 .as_ref()
                 .map_err(Clone::clone)?;
-            let _network = network::acquire().await?;
-            let response = client
-                .get(url.clone())
-                .send()
-                .await
-                .map_err(|error| format!("封面服务：{}", network_error(error)))?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Err("所选发行版本没有可下载的封面".into());
-            }
-            if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-                return Err("封面服务暂时繁忙（HTTP 503），歌曲标签资料仍可使用".into());
-            }
-            let bytes = read_limited(response, MAX_COVER_BYTES).await?;
+            let bytes = fetch_cover(client, url.clone()).await?;
             // Validate actual bytes; HTML error pages must never become embedded covers.
             if !is_supported_image(&bytes) {
                 return Err("封面响应不是支持的 JPEG、PNG、GIF 或 WebP 图片".into());
@@ -1358,6 +1358,27 @@ pub async fn download_cover(url: &str) -> Result<Vec<u8>, String> {
             Ok(bytes)
         })
         .await
+}
+
+async fn fetch_cover(client: &Client, url: Url) -> Result<Vec<u8>, String> {
+    use http::Failure;
+    use reqwest::StatusCode;
+    http::get(
+        client.get(url),
+        "cover",
+        MAX_COVER_BYTES,
+        Duration::from_secs(12),
+    )
+    .await
+    .map_err(|failure| match failure {
+        Failure::Status(StatusCode::NOT_FOUND, _) => {
+            "所选发行版本没有可下载的封面（HTTP 404）".into()
+        }
+        Failure::Status(StatusCode::SERVICE_UNAVAILABLE, _) => {
+            "封面服务暂时繁忙（HTTP 503），歌曲标签资料仍可使用".into()
+        }
+        error => format!("封面服务：{}", error.message()),
+    })
 }
 
 fn is_supported_image(bytes: &[u8]) -> bool {
