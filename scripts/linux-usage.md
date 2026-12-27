@@ -43,5 +43,5 @@ state="$HOME/.local/share/riffden"
 
 ## 随包组件
 
-原生桥静态链接 TagLib 2.3.2 和 zlib 1.3.2。对应源码见 [TagLib](https://taglib.org/releases/taglib-2.3.2.tar.gz) 和 [zlib](https://zlib.net/zlib-1.3.2.tar.gz)，授权文件见 `licenses/`。
+原生桥静态链接 TagLib 2.3.2 和 zlib 1.3.2。对应源码见 [TagLib](https://taglib.org/releases/taglib-2.3.2.tar.gz) 和 [zlib](https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz)，授权文件见 `licenses/`。
 简繁转换使用 opencc-fmmseg，相关词典与授权声明见 `licenses/OpenCC/`。

@@ -463,7 +463,7 @@ pub(super) const COMMANDS: &[Command] = &[
     command("review undo", "review_undo", Desktop, "Undo the last lyrics edit in the review window.", "review undo", &[]),
     command("review stage", "review_stage", Desktop, "Stage reviewed lyrics in the current match preview.", "review stage", &[]),
     command("review close", "review_close", Desktop, "Close the open review window.", "review close", &[REVIEW_DRAFT]),
-    command("playback status", "playback_status", Desktop, "Read the actual review player state.", "playback status", &[]),
+    command("playback status", "playback_status", Desktop, "Read player state and the currently highlighted lyric index and timestamp when available.", "playback status", &[]),
     command("playback play", "playback_play", Desktop, "Start playback in the desktop review window.", "playback play", &[]),
     command("playback pause", "playback_pause", Desktop, "Pause playback in the desktop review window.", "playback pause", &[]),
     command("playback seek", "playback_seek", Desktop, "Seek to a position in the desktop review player.", "playback seek 30000", &[
@@ -919,15 +919,11 @@ pub(super) fn result(operation: &str) -> JsonValue {
         ],
         "review_close" => &["path", "closed", "preserved", "written"],
         "playback_status" | "playback_play" | "playback_pause" | "playback_seek"
-        | "playback_volume" | "playback_follow" => &[
-            "path",
-            "state",
-            "position_ms",
-            "duration_ms",
-            "can_seek",
-            "volume",
-            "follow",
-        ],
+        | "playback_volume" | "playback_follow" => {
+            return json!({"data_type":"object",
+                "fields":["path","state","position_ms","duration_ms","can_seek","volume","follow"],
+                "optional_fields":["active_line_index","active_line_time_ms"]});
+        }
         _ => &[],
     };
     json!({"data_type":"object","fields":fields})
