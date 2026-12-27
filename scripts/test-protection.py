@@ -182,6 +182,7 @@ class Release(audit["Probe"]):
         self.counts(failed, written=1, unchanged=1, failed=1)
 
     def command_contracts(self):
+        assert self.data("desktop instances")["instances"] == []
         track = self.sample("額外/張三 - 音樂")
         old = track.read_bytes()
         listing = self.data("text encodings")
@@ -292,6 +293,7 @@ class Release(audit["Probe"]):
             db.execute("BEGIN IMMEDIATE")
             assert self.data("info")["version"]
             assert self.data("scan", path)["totals"]["count"] == 1
+            assert self.read(path)["TITLE"] == ["now"]
             assert self.data("tags history", path) == [first]
             db.rollback()
             name, = db.execute("SELECT backup_path FROM history WHERE id=?", (first["id"],)).fetchone()
@@ -449,6 +451,10 @@ class Release(audit["Probe"]):
             close_lock(handle)
         self.save(path, LYRICS="ready")
         assert (dest / "stream.lrc").read_text("utf-8-sig") == "ready"
+        output = dest / "stream.lrc"
+        put(output, b"existing sidecar metadata")
+        self.data("lyrics export", output, "--overwrite", payload={"text": "updated"})
+        assert output.read_text("utf-8-sig") == "updated" and get(output) == b"existing sidecar metadata"
         self.settings(lyrics_directory="", save_sidecar_lyrics=False)
         # Try a different real volume without writing next to the executable.
         other_root = Path("/dev/shm") if sys.platform == "linux" else Path.cwd()
@@ -941,6 +947,73 @@ class Release(audit["Probe"]):
         self.data("batch undo", result["operation_id"])
         assert path.read_bytes() == before
 
+    def original_bytes(self, mp3_path):
+        audio = mp3_path.read_bytes()
+        if audio.startswith(b"ID3"):
+            audio = audio[10 + audit["int_from_syncsafe"](audio[6:10]):]
+        if audio[-128:-125] == b"TAG":
+            audio = audio[:-128]
+        encoded = "编码测试".encode("gb18030")
+        track = self.root / "original.mp3"
+        self.state = self.root / "byte-recovery"
+        self.state.mkdir()
+
+        def preview(fields):
+            row, = self.data("tags redecode", track, "--original-bytes", "--to-encoding", "gb18030",
+                             payload={"fields": list(fields)})
+            return row
+
+        def repair(initial, source, expected, correct_key, correct_value):
+            track.write_bytes(initial)
+            before = self.read(track)
+            assert before.get("TITLE") != ["编码测试"] and before[correct_key] == [correct_value]
+            row = preview(expected)
+            assert row["tag_source"] == source and not row["skipped_fields"], row
+            assert row["updates"] == {k: ["编码测试"] for k in expected if k != correct_key}, row
+            assert track.read_bytes() == initial
+            item = preview(["TITLE"])
+            assert item["updates"] == {"TITLE": ["编码测试"]}
+            receipt = self.data("tags apply", payload={"items": [item]})
+            self.counts(receipt, written=1)
+            actual = self.read(track)
+            assert actual == {**before, "TITLE": ["编码测试"]}, (source, actual, before)
+            assert audio in track.read_bytes()
+            self.data("batch undo", receipt["operation_id"])
+            assert track.read_bytes() == initial
+
+        tail = b"TAG" + encoded.ljust(30) * 3 + b"2001" + encoded.ljust(30) + b"\xff"
+        repair(audio + tail, "id3v1", ("TITLE", "ARTIST", "ALBUM", "DATE", "COMMENT"), "DATE", "2001")
+        for version in (3, 4):
+            def frame(key, data):
+                size = audit["syncsafe"](len(data)) if version == 4 else len(data).to_bytes(4, "big")
+                return key + size + b"\0\0" + data
+
+            def tag(frames):
+                return b"ID3" + bytes([version, 0, 0]) + audit["syncsafe"](len(frames)) + frames
+
+            encoding = b"\x03" if version == 4 else b"\x00"
+            fields = {
+                b"TIT2": "TITLE", b"TPE1": "ARTIST", b"TALB": "ALBUM", b"TPE2": "ALBUMARTIST",
+                b"TCOM": "COMPOSER", b"TPE3": "CONDUCTOR", b"TCON": "GENRE", b"TCOP": "COPYRIGHT",
+                b"TPUB": "LABEL", b"TEXT": "LYRICIST", b"COMM": "COMMENT", b"USLT": "LYRICS",
+            }
+            blobs = b"".join(frame(key, encoding + (b"eng\0" if key in (b"COMM", b"USLT") else b"") + encoded)
+                             for key in fields)
+            blobs += frame(b"TDRC" if version == 4 else b"TYER", encoding + b"2001")
+            repair(tag(blobs) + audio, "id3v2" + str(version), (*fields.values(), "DATE"), "DATE", "2001")
+            wide = b"\x01\xff\xfe" + "宽字".encode("utf-16-le")
+            complex_frames = (frame(b"TIT2", encoding + encoded) + frame(b"TIT2", wide) +
+                              frame(b"TALB", wide) + frame(b"COMM", encoding + b"engdesc\0" + encoded) +
+                              frame(b"TPE1", encoding + b"Artist") + frame(b"TRCK", encoding + b"1/3") +
+                              frame(b"TPOS", encoding + b"2/4"))
+            initial = tag(complex_frames) + audio
+            track.write_bytes(initial)
+            row = preview(["TITLE", "ALBUM", "COMMENT", "ARTIST", "TRACKNUMBER", "DISCNUMBER", "MISSING"])
+            assert not row["updates"] and {r["field"] for r in row["skipped_fields"] if r["reason"]} == {
+                "TITLE", "ALBUM", "COMMENT", "MISSING"}, row
+            assert track.read_bytes() == initial
+        print("PASS A02 ID3v1, 2.3, 2.4 original bytes, selected title write, undo and complex-frame skips")
+
     def layers(self, tak_path, mp3_path):
         import struct
 
@@ -1034,7 +1107,7 @@ def main(executable, tak, mp3):
         suites = [
             (test.output_contract, ()), (test.command_contracts, ()), (test.history_changes, ()), (test.recovery, ()), (test.task_lifetime, ()), (test.file_identity, ()),
             (test.moves, (tak,)), (test.preferences, (tak,)), (test.reviewed, ()),
-            (test.lyrics, ()), (test.pictures, ()), (test.layers, (tak, mp3)),
+            (test.lyrics, ()), (test.pictures, ()), (test.original_bytes, (mp3,)), (test.layers, (tak, mp3)),
         ]
         for suite, args in suites:
             before = test.calls

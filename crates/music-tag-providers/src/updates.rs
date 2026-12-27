@@ -18,39 +18,34 @@ pub async fn check_update(version: &str) -> Result<Value, String> {
             "current_version":version,"url":RELEASES,
             "message":"当前版本不是稳定的三段版本号，未比较更新。"}));
     };
-    let release = latest().await?;
+    Ok(release_status(version, current, latest().await?))
+}
+
+fn release_status(version: &str, current: [u64; 3], release: Option<Value>) -> Value {
     let Some(release) = release else {
-        return Ok(
-            json!({"available":false,"status":"no_release","current_version":version,
-            "url":RELEASES,"message":"仓库尚无可读取的正式发行版本。"}),
-        );
+        return json!({"available":false,"status":"no_release","current_version":version,
+            "url":RELEASES,"message":"仓库尚无可读取的正式发行版本。"});
     };
     if release["draft"].as_bool() == Some(true) || release["prerelease"].as_bool() == Some(true) {
-        return Ok(
-            json!({"available":false,"status":"no_stable_release","current_version":version,
-            "url":RELEASES,"message":"最新条目为草稿或预发行版本，未作为正式更新。"}),
-        );
+        return json!({"available":false,"status":"no_stable_release","current_version":version,
+            "url":RELEASES,"message":"最新条目为草稿或预发行版本，未作为正式更新。"});
     }
     let tag = release["tag_name"].as_str().unwrap_or("");
     let Some(latest) = stable_version(tag) else {
-        return Ok(
-            json!({"available":false,"status":"invalid_release_version","current_version":version,
-            "latest_version":tag,"url":RELEASES,"message":"发行标签不是稳定的三段版本号，未作为更新。"}),
-        );
+        return json!({"available":false,"status":"invalid_release_version","current_version":version,
+            "latest_version":tag,"url":RELEASES,"message":"发行标签不是稳定的三段版本号，未作为更新。"});
     };
     let available = latest > current;
     let url = release["html_url"]
         .as_str()
         .and_then(release_url)
         .unwrap_or_else(|| RELEASES.into());
-    Ok(
-        json!({"available":available,"status":if available {"update_available"}else{"up_to_date"},
+    json!({"available":available,"status":if available {"update_available"}else{"up_to_date"},
         "current_version":version,"latest_version":tag,
         "name":release["name"].as_str().unwrap_or(tag),"url":url,
         "published_at":release["published_at"].as_str(),
         "notes":release["body"].as_str().unwrap_or("").chars().take(32_768).collect::<String>(),
-        "message":if available {"发现新的正式版本，可打开仓库发行页查看。"}else{"当前已是最新正式版本。"}}),
-    )
+        "message":if available {"发现新的正式版本，可打开仓库发行页查看。"}else{"当前已是最新正式版本。"}})
 }
 
 async fn latest() -> Result<Option<Value>, String> {
@@ -159,5 +154,49 @@ fn release_url(value: &str) -> Option<String> {
         Some(url.to_string())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_newer_stable_release_constitutes_an_update() {
+        let evaluate = |release| release_status("2.9.1", [2, 9, 1], release);
+        for (entry, status) in [
+            (None, "no_release"),
+            (
+                Some(json!({"tag_name":"v3.0.0","draft":true})),
+                "no_stable_release",
+            ),
+            (
+                Some(json!({"tag_name":"v3.0.0","prerelease":true})),
+                "no_stable_release",
+            ),
+            (
+                Some(json!({"tag_name":"v2.10.0-beta"})),
+                "invalid_release_version",
+            ),
+            (
+                Some(json!({"tag_name":"2.009.1"})),
+                "invalid_release_version",
+            ),
+            (Some(json!({"tag_name":"v2.9.1"})), "up_to_date"),
+            (Some(json!({"tag_name":"1.99.9"})), "up_to_date"),
+        ] {
+            let response = evaluate(entry);
+            assert_eq!(response["available"], false);
+            assert_eq!(response["status"], status);
+            assert_eq!(response["current_version"], "2.9.1");
+        }
+        let valid_url = format!("{RELEASES}/tag/v2.10.0");
+        let response = evaluate(Some(json!({"tag_name":"v2.10.0", "html_url":valid_url})));
+        assert_eq!(response["available"], true);
+        assert_eq!(response["status"], "update_available");
+        assert_eq!(response["url"], valid_url);
+        let fallback = evaluate(Some(json!({"tag_name":"v3.0.0",
+            "html_url":"https://example.invalid/releases/tag/v3.0.0"})));
+        assert_eq!(fallback["url"], RELEASES);
     }
 }

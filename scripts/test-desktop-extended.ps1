@@ -363,8 +363,11 @@ function Test-RiffdenDesktopMidWrite {
     $destination = Join-Path $run 'late'
     $moved = Join-Path $destination 'third.wav'
     $lateFile = Join-Path $run 'organize.json'
-    $moveData = @{items=@(@{from=$third;to=$moved});include_sidecars=$false}
-    [IO.File]::WriteAllText($lateFile,($moveData|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+    # Use an executable plan. A malformed request could fail without exercising task exclusion.
+    $planned = @(Invoke-RiffdenCheck ($active+@('organize','preview',$third,'--destination',$run,'--pattern','late/{filename}','--include-sidecars')))
+    if ($planned.Count -ne 1 -or $planned[0].from -ne $third -or $planned[0].to -ne $moved) { throw 'Incorrect move plan' }
+    $moveData = @{items=$planned;include_sidecars=$true}
+    [IO.File]::WriteAllText($lateFile,($moveData|ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $desktop.Refresh()
     $window=[System.Windows.Automation.AutomationElement]::FromHandle($initialHandle)
@@ -387,6 +390,16 @@ function Test-RiffdenDesktopMidWrite {
         $response=$client.StandardOutput.ReadToEndAsync()
         $clock=[Diagnostics.Stopwatch]::StartNew()
         $sawSecond=$false
+        # The desktop refuses concurrent commands instead of queueing them for later execution.
+        do {
+            $running = Invoke-RiffdenCheck @('task','status',$next)
+            if ($running.request_id) { break }
+            Start-Sleep -Milliseconds 3
+        } until ($client.HasExited -or $clock.Elapsed.TotalSeconds -gt 5)
+        if (!$running.request_id -or $running.command -ne 'batch_apply') { throw 'Missed running batch' }
+        $conflict = Invoke-RiffdenCheck ($active+@('organize','apply','--input',$lateFile)) -ExpectedExit 4
+        if ($conflict.code -ne 'busy' -or (Test-Path -LiteralPath $destination)) { throw 'Concurrent move entered the running batch' }
+        Write-Host 'PASS concurrent archive rejected as busy while match apply holds the desktop'
         do {
             $stageFiles=[IO.Directory]::GetFiles($run,'.second.musictag-*.wav')
             if ($stageFiles.Count -gt 0) {
@@ -410,7 +423,7 @@ function Test-RiffdenDesktopMidWrite {
         $retry=Invoke-RiffdenCheck ($active+@('match','apply','--input',$inputFile)) -ExpectedExit 130
         Write-Host "State $($status.state), archive $($late.code), retry $($retry.code)"
         if ($status.state -ne 'stopped' -or $late.code -ne 'task_stopped' -or $retry.code -ne 'task_stopped') { throw 'Late task commands were not stopped.' }
-        if ((Get-FileHash -LiteralPath $third).Hash -ne $hash3 -or (Test-Path -LiteralPath $moved)) { throw 'Third track moved or changed' }
+        if ((Get-FileHash -LiteralPath $third).Hash -ne $hash3 -or (Test-Path -LiteralPath $destination)) { throw 'Third track moved or changed' }
         $match2=(Get-FileHash -LiteralPath $second).Hash -eq $hash2
         if (!$match2 -or $summary.total -ne 3 -or $summary.written -ne 1 -or $summary.interrupted -ne 1 -or
             $summary.not_started -ne 1 -or $summary.unreported) { throw 'Started / interrupted / unstarted tracks not distinguished' }
@@ -420,6 +433,7 @@ function Test-RiffdenDesktopMidWrite {
         Write-Host "First matched reviewed lyrics, second identical $match2, third identical True, destination not created $(!(Test-Path -LiteralPath $destination))"
         $newTask=Invoke-RiffdenCheck @('task','begin')
         $null=Invoke-RiffdenCheck @('task','end',$newTask.task_id)
+        if ((Test-Path -LiteralPath $destination) -or !(Test-Path -LiteralPath $third)) { throw 'Deferred move started after cancellation' }
         Write-Host "New test session accepted after cancellation"
     } finally {
         if (!$client.HasExited){$client.Kill();$client.WaitForExit()}
