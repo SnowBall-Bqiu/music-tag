@@ -264,34 +264,71 @@ function Invoke-RiffdenTestNotice {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $scope = [System.Windows.Automation.TreeScope]::Descendants
     $property = [System.Windows.Automation.AutomationElement]::AutomationIdProperty
+    # The buttons can be visible to UI Automation before the ScrollView has
+    # arranged its text. Require the full, locked view in the original deadline.
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $confirm = $null
+    $canScroll = [System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty
+    $waiting = [Collections.Generic.HashSet[string]]::new()
+    $ready = $false
+    $pending = 'window'
+    $ids = @('Confirm','Local','Exit','Contact','Scroll','FirstLine','LastLine')
     do {
-        Start-Sleep -Milliseconds 150
+        Start-Sleep -Milliseconds 120
         $desktop.Refresh()
         if ($desktop.HasExited) { throw "Desktop exited before confirmation ($($desktop.ExitCode))" }
         if ($desktop.MainWindowHandle -eq [IntPtr]::Zero -or $null -eq $desktop.MainModule) { continue }
         if ($desktop.MainModule.FileName -ne $gui) { throw 'Notice belongs to another program' }
-        $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
-        if (!$dialog -or $dialog.Current.ProcessId -ne $desktop.Id) { throw 'Unexpected notice window' }
-        $confirm = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeConfirm'))
-        if ($confirm -and !$confirm.Current.IsOffscreen) { break }
+        try {
+            $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($desktop.MainWindowHandle)
+            if (!$dialog -or $dialog.Current.ProcessId -ne $desktop.Id) { throw 'Unexpected notice window' }
+            $controls = @{}
+            foreach ($id in $ids) {
+                $condition = [System.Windows.Automation.PropertyCondition]::new($property, "UsageNotice$id")
+                $element = $dialog.FindFirst($scope,$condition)
+                if (!$element) { continue }
+                if ($element.Current.ProcessId -ne $desktop.Id) { throw "Unexpected notice control $id" }
+                if ($id -in 'Confirm','Local' -and $element.Current.IsEnabled) {
+                    throw "$id enabled before reading the declaration"
+                }
+                $controls[$id] = $element
+            }
+            $pending = @($ids | Where-Object { !$controls.ContainsKey($_) }) -join ','
+            if (!$pending) {
+                $confirm = $controls.Confirm
+                $localButton = $controls.Local
+                $exitButton = $controls.Exit
+                $contact = $controls.Contact
+                $first = $controls.FirstLine
+                $last = $controls.LastLine
+                $scroll = $controls.Scroll
+                $presenter = $scroll.FindFirst([System.Windows.Automation.TreeScope]::Subtree,
+                    [System.Windows.Automation.PropertyCondition]::new($canScroll,$true))
+                if ($first.Current.IsOffscreen -or $first.Current.BoundingRectangle.Height -le 0) {
+                    $pending = 'first-line layout'
+                } elseif ($first.Current.Name -notlike '*Riffden*' -or $last.Current.Name -notlike '*API*') {
+                    $pending = 'statement text'
+                } elseif ($contact.Current.Name -notlike '*report@bqiu.net*') {
+                    $pending = 'contact'
+                } elseif ($confirm.Current.IsOffscreen -or $localButton.Current.IsOffscreen -or
+                    $exitButton.Current.IsOffscreen -or !$exitButton.Current.IsEnabled) {
+                    $pending = 'action buttons'
+                } elseif (!$presenter) {
+                    $pending = 'scroll presenter'
+                } else {
+                    if ($presenter.Current.ProcessId -ne $desktop.Id) { throw 'Unexpected scroll presenter' }
+                    $pattern = $presenter.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+                    if ($pattern.Current.VerticallyScrollable) { $ready = $true; break }
+                    $pending = 'scroll extent'
+                }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            $pending = 'transient automation tree'
+        }
+        $null = $waiting.Add($pending)
     } while ($timer.Elapsed.TotalSeconds -lt 25)
-    if (!$confirm -or $confirm.Current.IsOffscreen) { throw 'Usage notice did not appear' }
-    $exitButton = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeExit'))
-    $contact = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeContact'))
-    if (!$exitButton -or $exitButton.Current.IsOffscreen -or !$contact -or $contact.Current.Name -notlike '*report@bqiu.net*') {
-        throw 'Usage notice is missing the exit option or copyright contact'
-    }
+    if (!$ready) { throw "Incomplete copyright notice for $Choice, still waiting for $pending" }
+    if ($waiting.Count) { Write-Host "Notice $Choice ready after $($timer.ElapsedMilliseconds) ms. Waited for $($waiting -join ', ')." }
     if ((Invoke-RiffdenCheck @('desktop','instances')).instances.Count -ne 0) { throw 'Desktop available before confirmation' }
-    $localButton = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeLocal'))
-    $scroll = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeScroll'))
-    $first = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeFirstLine'))
-    $last = $dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($property,'UsageNoticeLastLine'))
-    if (!$first -or $first.Current.IsOffscreen -or $first.Current.Name -notlike '*Riffden*' -or !$last -or
-        $last.Current.Name -notlike '*API*' -or !$scroll -or $scroll.Current.ProcessId -ne $desktop.Id) {
-        throw 'Complete copyright notice was not displayed inline'
-    }
     if ($Choice -eq 'Confirm' -and $NoticeOnly -and $first.Current.Name -notlike '*third-party content notice*') {
         throw 'Expected English copyright notice'
     }
@@ -303,12 +340,6 @@ function Invoke-RiffdenTestNotice {
         $confirm.Current.IsEnabled -or !$exitButton.Current.IsEnabled) {
         throw 'Both choices must start disabled, with exit available'
     }
-    # WinUI exposes the live scroll state on the ScrollView's presenter.
-    $canScroll = [System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty
-    $presenter = $scroll.FindFirst([System.Windows.Automation.TreeScope]::Subtree,
-        [System.Windows.Automation.PropertyCondition]::new($canScroll,$true))
-    if (!$presenter -or $presenter.Current.ProcessId -ne $desktop.Id) { throw 'Missing notice scroll presenter' }
-    $pattern = $presenter.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
     if (!$pattern.Current.VerticallyScrollable -or $pattern.Current.VerticalScrollPercent -gt 0.1) {
         throw 'The notice must open at the beginning of the full statement'
     }
