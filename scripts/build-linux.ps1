@@ -20,14 +20,9 @@ try {
     $null = Get-Command docker -ErrorAction Stop
     $downloads = Join-Path $root '.build/downloads'
     $null = New-Item -ItemType Directory -Force -Path $downloads
-    # Share the Windows source cache. Docker verifies both checksums before extraction.
-    foreach ($url in @('https://zlib.net/zlib-1.3.2.tar.gz', 'https://taglib.org/releases/taglib-2.3.2.tar.gz')) {
-        $archive = Join-Path $downloads ([IO.Path]::GetFileName($url))
-        if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
-            $partial = "$archive.linux-partial"
-            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $partial -TimeoutSec 180
-            Move-Item -LiteralPath $partial -Destination $archive
-        }
+    . (Join-Path $PSScriptRoot 'restore-native-sources.ps1')
+    foreach ($source in 'zlib-1.3.2','taglib-2.3.2') {
+        $null = Get-RiffdenNativeArchive -Name $source -Directory $downloads
     }
     $name = 'MusicTag-Linux-x64'
     $stage = Join-Path $root ('.build/publish-linux-' + [Guid]::NewGuid().ToString('N'))

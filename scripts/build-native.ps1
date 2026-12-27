@@ -38,23 +38,10 @@ $downloads = Join-Path $repoRoot '.build/downloads'
 $deps = Join-Path $repoRoot '.build/deps'
 New-Item -ItemType Directory -Force -Path $downloads, $deps | Out-Null
 
+. (Join-Path $PSScriptRoot 'restore-native-sources.ps1')
 function Restore-Source {
-    param([string]$Name, [string]$Url, [string]$Sha256)
-    $archive = Join-Path $downloads "$Name.tar.gz"
-    if (-not (Test-Path -LiteralPath $archive)) {
-        if ($Offline) { throw "Missing $archive. Run once without -Offline to restore pinned dependencies." }
-        Write-Host "Downloading $Name from $Url"
-        # Never rename a partial response into the verified cache entry.
-        $partial = "$archive.partial"
-        Invoke-WebRequest -Uri $Url -OutFile $partial -TimeoutSec 180
-        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Sha256) {
-            throw "SHA256 mismatch for $Name; the response was left at $partial for inspection."
-        }
-        Move-Item -LiteralPath $partial -Destination $archive -Force
-    }
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $Sha256) {
-        throw "SHA256 mismatch for cached $archive. Restore the official release archive before building."
-    }
+    param([string]$Name)
+    $archive = Get-RiffdenNativeArchive -Name $Name -Directory $downloads -Offline:$Offline
     $source = Join-Path $deps $Name
     if (-not (Test-Path -LiteralPath (Join-Path $source 'CMakeLists.txt'))) {
         Invoke-Checked $tar @('-xzf', $archive, '-C', $deps)
@@ -62,8 +49,8 @@ function Restore-Source {
     return $source
 }
 
-$zlibSource = Restore-Source 'zlib-1.3.2' 'https://zlib.net/zlib-1.3.2.tar.gz' 'BB329A0A2CD0274D05519D61C667C062E06990D72E125EE2DFA8DE64F0119D16'
-$taglibSource = Restore-Source 'taglib-2.3.2' 'https://taglib.org/releases/taglib-2.3.2.tar.gz' '3CA2D8AFAA7F1CF7F6ED10E511EBC368BFACD6DCAA3DBFA690B89E502E8963DC'
+$zlibSource = Restore-Source 'zlib-1.3.2'
+$taglibSource = Restore-Source 'taglib-2.3.2'
 $zlibBuild = Join-Path $deps 'zlib-build'
 $zlibInstall = Join-Path $deps 'zlib'
 $taglibBuild = Join-Path $deps 'taglib-build'

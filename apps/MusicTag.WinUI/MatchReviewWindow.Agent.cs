@@ -169,7 +169,10 @@ public sealed partial class MatchReviewWindow
             duration_ms = (long)(playback?.NaturalDuration.TotalMilliseconds ?? 0),
             can_seek = playback?.CanSeek ?? false,
             volume = VolumeSlider.Value,
-            follow = FollowPlayback.IsChecked == true
+            follow = FollowPlayback.IsChecked == true,
+            // Report the row highlighted by the UI, without returning any lyric text.
+            active_line_index = _activeLine?.Index,
+            active_line_time_ms = _activeLine?.TimeMs
         };
     }
 

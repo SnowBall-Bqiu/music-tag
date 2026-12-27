@@ -5,7 +5,7 @@ See DEPENDENCIES.txt for resolved Rust and platform-specific packages.
 TagLib 2.3.2 (https://taglib.org/releases/taglib-2.3.2.tar.gz)
 LGPL 2.1 or Mozilla Public License 1.1. See licenses/TagLib.
 The bundled utfcpp license is in licenses/utfcpp/LICENSE.
-zlib 1.3.2 (https://zlib.net/zlib-1.3.2.tar.gz)
+zlib 1.3.2 (https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz)
 See licenses/zlib/LICENSE.
 
 The native TagLib bridge links these libraries as music_tag_native.dll
