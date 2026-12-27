@@ -44,7 +44,14 @@ try {
     $cargoArguments = @('build', '--workspace', '--locked', '--target-dir', $cargoTarget)
     if ($Configuration -eq 'Release') { $cargoArguments += '--release' }
     if ($Offline) { $cargoArguments += '--offline' }
-    Invoke-Checked 'cargo' $cargoArguments
+    if ($Configuration -eq 'Release') {
+        . (Join-Path $PSScriptRoot 'release-paths.ps1')
+        $originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
+        try {
+            $env:CARGO_ENCODED_RUSTFLAGS = Get-RiffdenReleaseRustFlags
+            Invoke-Checked 'cargo' $cargoArguments
+        } finally { $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags }
+    } else { Invoke-Checked 'cargo' $cargoArguments }
     $rustOutput = Join-Path $cargoTarget $Configuration.ToLowerInvariant()
     $coreDll = Join-Path $rustOutput 'music_tag_core.dll'
     $cli = Join-Path $rustOutput 'music-tag-cli.exe'
@@ -135,7 +142,7 @@ try {
     }
     if ($inventory -match '[A-Za-z]:[\\/]') { throw 'Local path in dependency inventory' }
     [IO.File]::WriteAllLines((Join-Path $destination 'DEPENDENCIES.txt'),[string[]]$inventory,[Text.UTF8Encoding]::new($false))
-    & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $destination
+    & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $destination -Configuration $Configuration
     Write-Host "Portable build ready: $destination"
 } finally {
     Pop-Location

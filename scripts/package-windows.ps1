@@ -1,6 +1,7 @@
 # Package only release files. Do not run this script against a used installation.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$PackageDirectory)
+param([Parameter(Mandatory)][string]$PackageDirectory,
+      [ValidateSet('Release','Debug')][string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
@@ -39,6 +40,12 @@ function Add-RiffdenPackageFiles([string]$Directory) {
     }
 }
 Add-RiffdenPackageFiles $base
+if ($Configuration -eq 'Release') {
+    . (Join-Path $PSScriptRoot 'release-paths.ps1')
+    foreach ($binary in 'music-tag-cli.exe','music_tag_core.dll','music_tag_native.dll','MusicTag.WinUI.exe','MusicTag.WinUI.dll') {
+        if ($files.ContainsKey($binary)) { Assert-RiffdenReleasePaths $files[$binary] }
+    }
+}
 foreach ($required in 'music-tag-cli.exe','music_tag_native.dll','music_tag_core.dll','licenses/utfcpp/LICENSE',
     'skills/riffden/SKILL.md','skills/riffden/references/usage.md','licenses/TagLib/COPYING.LGPL',
     'licenses/TagLib/COPYING.MPL','licenses/zlib/LICENSE','licenses/OpenCC/THIRD_PARTY_NOTICES.md','THIRD-PARTY-NOTICES.txt','DEPENDENCIES.txt') {

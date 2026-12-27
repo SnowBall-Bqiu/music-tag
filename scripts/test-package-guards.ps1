@@ -39,6 +39,46 @@ try {
         }
         if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $digest) { throw "Overwrote $relative" }
     }
+    . (Join-Path $PSScriptRoot 'release-paths.ps1')
+    $priorCargo = $env:CARGO_HOME
+    $priorFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    $priorPlain = $env:RUSTFLAGS
+    try {
+        $env:CARGO_HOME = Join-Path $work ('cargo home ' + [char]0x66f2)
+        $env:RUSTFLAGS = '-C opt-level=2'
+        $env:CARGO_ENCODED_RUSTFLAGS = $null
+        $flags = (Get-RiffdenReleaseRustFlags).Split([char]31)
+        if ($flags[0] -ne '-C' -or $flags[1] -ne 'opt-level=2' -or
+            $flags -notcontains "--remap-path-prefix=$env:CARGO_HOME=/riffden/cargo") { throw 'Lost release flags' }
+        $env:CARGO_ENCODED_RUSTFLAGS = '--cfg' + [char]31 + 'example="two words"'
+        $flags = (Get-RiffdenReleaseRustFlags).Split([char]31)
+        if ($flags[1] -ne 'example="two words"' -or $flags -contains 'opt-level=2') { throw 'Lost encoded flags' }
+        $cases = 0
+        foreach ($dir in (Get-RiffdenBuildRoots).Values) {
+            foreach ($encoding in [Text.Encoding]::UTF8,[Text.Encoding]::Unicode) {
+                $cases++
+                $target = [IO.Directory]::CreateDirectory((Join-Path $work "paths-$cases")).FullName
+                $dll = Join-Path $target 'music_tag_core.dll'
+                $local = Join-Path $dir 'dependency/src/lib.rs'
+                if ($cases % 2 -eq 0) { $local = $local.Replace('\','/') }
+                [IO.File]::WriteAllBytes($dll,[byte[]](@(1,2,3) + $encoding.GetBytes($local)))
+                $refused = $false
+                try { & (Join-Path $PSScriptRoot 'package-windows.ps1') -PackageDirectory $target }
+                catch {
+                    if ($_.Exception.Message -notlike 'Local build path in release binary*') { throw }
+                    $refused = $true
+                }
+                if (!$refused -or (Test-Path -LiteralPath "$target.zip")) { throw 'Embedded build path was packaged' }
+                [IO.File]::WriteAllBytes($dll,$encoding.GetBytes('/riffden/cargo/registry/src/lib.rs'))
+                Assert-RiffdenReleasePaths $dll
+            }
+        }
+        Write-Host "PASS $cases binary path sentinels and Rust flags with spaces"
+    } finally {
+        $env:CARGO_HOME = $priorCargo
+        $env:CARGO_ENCODED_RUSTFLAGS = $priorFlags
+        $env:RUSTFLAGS = $priorPlain
+    }
     $old = Join-Path $work 'published.zip'
     [IO.File]::WriteAllText($old,'Simulated previous archive')
     $hash = (Get-FileHash -LiteralPath $old).Hash
