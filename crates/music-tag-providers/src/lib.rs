@@ -362,6 +362,10 @@ fn order_response(response: &mut SearchResponse, providers: &[String]) {
     };
     response.results.sort_by_key(|row| rank(&row.provider));
     response.errors.sort_by_key(|row| rank(&row.provider));
+    // Album search and its song fallback can report the same provider failure.
+    response
+        .errors
+        .dedup_by(|a, b| a.provider == b.provider && a.message == b.message);
 }
 
 async fn search_legacy_selected(
@@ -700,23 +704,44 @@ async fn read_limited(response: Response, limit: usize) -> Result<Vec<u8>, Strin
         .map_err(http::Failure::message)
 }
 
+fn netease_list<'a>(root: &'a Value, kind: &str) -> Result<&'a [Value], String> {
+    require_code(root, "/code", 200)?;
+    let result = &root["result"];
+    if result.is_string() && root.get("abroad").is_some() {
+        return Err("网易云在当前网络未返回可读列表，可能有地区限制，请尝试其他来源".into());
+    }
+    let (key, count) = match kind {
+        "song" => ("songs", "songCount"),
+        "album" => ("albums", "albumCount"),
+        "artist" => ("artists", "artistCount"),
+        _ => return Err("不支持的网易云搜索类型".into()),
+    };
+    if let Some(values) = result[key].as_array() {
+        return Ok(values);
+    }
+    if result[count].as_u64() == Some(0) {
+        return Ok(&[]);
+    }
+    Err("网易云未返回预期列表，请稍后再试或更换来源".into())
+}
+
 fn parse_search(provider: &str, root: &Value, limit: usize) -> Result<Vec<SearchResult>, String> {
     let songs = match provider {
-        "musicbrainz" => root.get("recordings").and_then(Value::as_array),
-        "itunes" => root.get("results").and_then(Value::as_array),
-        "netease" => {
-            require_code(root, "/code", 200)?;
-            // NetEase legitimately omits songs when the result count is zero.
-            if root.pointer("/result/songCount").and_then(Value::as_u64) == Some(0) {
-                return Ok(vec![]);
-            }
-            root.pointer("/result/songs").and_then(Value::as_array)
-        }
+        "musicbrainz" => root
+            .get("recordings")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
+        "itunes" => root
+            .get("results")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
+        "netease" => Some(netease_list(root, "song")?),
         "qq" => {
             require_code(root, "/code", 0)?;
             require_code(root, "/req_0/code", 0)?;
             root.pointer("/req_0/data/body/song/list")
                 .and_then(Value::as_array)
+                .map(Vec::as_slice)
         }
         _ => return Err("不支持的数据源".into()),
     }

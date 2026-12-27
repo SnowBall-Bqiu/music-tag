@@ -116,6 +116,24 @@ fn parser_honors_counts_above_and_below_previous_default() {
 }
 
 #[test]
+fn netease_empty_and_unavailable_lists_are_distinct() {
+    for (kind, key, count) in [
+        ("song", "songs", "songCount"),
+        ("album", "albums", "albumCount"),
+        ("artist", "artists", "artistCount"),
+    ] {
+        let visible = json!({"code":200,"result":{key:[{"id":1}]}});
+        assert_eq!(netease_list(&visible, kind).unwrap().len(), 1);
+        let empty = json!({"code":200,"result":{count:0}});
+        assert!(netease_list(&empty, kind).unwrap().is_empty());
+        let hidden = json!({"code":200,"abroad":true,"result":"TEST_OPAQUE"});
+        let message = netease_list(&hidden, kind).unwrap_err();
+        assert!(message.contains("未返回可读列表") && !message.contains("TEST_OPAQUE"));
+        assert!(netease_list(&json!({"code":200,"result":{count:1}}), kind).is_err());
+    }
+}
+
+#[test]
 fn maps_modern_netease_details_and_missing_optional_fields() {
     let song = parse_song(
         "netease",
