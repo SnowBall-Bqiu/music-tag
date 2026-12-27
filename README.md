@@ -6,11 +6,17 @@ Riffden 是由 MusicTag 重构而来的本地音乐标签与歌词整理工具�
 
 Rust 负责音频标签、在线资料、文件操作、备份、历史及设置；C# / XAML 通过 UTF-8 JSON C ABI 调用 Rust，负责原生桌面交互。
 
+## 下载 Riffden 2.0.0
+
+[中英文发布说明与校验文件](https://github.com/SnowBall-Bqiu/music-tag/releases/tag/v2.0.0) · [Windows x64 便携版](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/Riffden-2.0.0-win-x64-d78dfb6.zip) · [Linux x64 CLI](https://github.com/SnowBall-Bqiu/music-tag/releases/download/v2.0.0/MusicTag-Linux-x64.tar.gz)
+
+Windows 请完整解压到新的可写目录后运行 `MusicTag.WinUI.exe`。Linux 请使用 `tar -xzf MusicTag-Linux-x64.tar.gz` 保留可执行权限。旧版本的设置、数据库和备份存放在原程序目录内，升级前请先完整备份。
+
 ## CLI 与 Agent
 
 桌面和 CLI 共用逐曲歌词与封面处理、改名和整批撤销、TAK 读写清空、MP3 原始字节修复及公开曲目 ID 关联。使用 `batch preview` 生成逐曲方案，核对后把选中行交给 `batch apply`。用 `batch history` 查找保存或改名记录，`batch check ID` 按需核验音频、备份和旁挂，再用 `batch undo ID` 恢复安全项。发生冲突时保留外部改动，解决冲突后可用原 ID 重试。
 
-桌面列表中按 F2 修改单曲文件名，回车提交，Esc 取消。改名同步歌词和图片的开关与批量命名共用。可查阅 [95 条修复与 31 项计划对照](docs/riffden-fixes-2026-12-27.md) 和 [发布前复验、已知限制与下载](docs/riffden-release-recheck-2026-12-27.md)。[能力表](docs/capabilities.md)随 CLI 目录生成。
+桌面列表中按 F2 修改单曲文件名，回车提交，Esc 取消。改名同步歌词和图片的开关与批量命名共用。可查阅 [95 条修复与 31 项计划对照](docs/riffden-fixes-2026-12-27.md) 和 [发布验收、已知限制与下载](docs/riffden-release-recheck-2026-12-27.md)。[能力表](docs/capabilities.md)随 CLI 目录生成。
 
 ### Linux x64
 

@@ -2,7 +2,7 @@
 
 ## 2026-12-27 当前验收入口
 
-[发布前复验](docs/riffden-release-recheck-2026-12-27.md)记录最新发行归档、实网结果和仍受环境限制的部分。[逐项修复表](docs/riffden-fixes-2026-12-27.md)覆盖 95 条问题和 31 项原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。下方 11 月及更早记录保留当时的版本和测试结果。
+[发布验收](docs/riffden-release-recheck-2026-12-27.md)记录最新发行归档、实网结果和仍受环境限制的部分。[逐项修复表](docs/riffden-fixes-2026-12-27.md)覆盖 95 条问题和 31 项原计划。[能力表](docs/capabilities.md)来自 CLI 命令目录。下方 11 月及更早记录保留当时的版本和测试结果。
 
 请在干净检出目录运行下列 PowerShell 命令。Windows x64 需要项目所用的 Rust、.NET 10、VS C++ 工具链及 Python 3.10 以上版本。用仓库工作目录以外的 Python 环境安装独立解析器，避免改动已有环境。TagLib 测试素材解压到 `.build/deps`，所有写入都使用临时副本。
 
