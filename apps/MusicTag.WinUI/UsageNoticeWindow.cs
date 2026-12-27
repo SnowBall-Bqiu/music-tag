@@ -27,12 +27,13 @@ internal sealed partial class UsageNoticeWindow : Window
 
         var page = new StackPanel { Spacing = 10, Margin = new Thickness(0, 0, 18, 4) };
         bool loaded = LegalDocuments.RenderCopyright(page);
-        var scroll = new ScrollViewer
+        var scroll = new ScrollView
         {
             Content = page, IsTabStop = true,
-            HorizontalScrollMode = ScrollMode.Disabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Visible
+            ContentOrientation = ScrollingContentOrientation.Vertical,
+            HorizontalScrollMode = ScrollingScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollingScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollingScrollBarVisibility.Visible
         };
         AutomationProperties.SetAutomationId(scroll, "UsageNoticeScroll");
         AutomationProperties.SetName(scroll, L10n.T("版权声明"));
@@ -73,18 +74,21 @@ internal sealed partial class UsageNoticeWindow : Window
         };
         footer.Children.Add(actions);
         bool reachedEnd = false;
-        scroll.ViewChanged += (_, e) =>
+        scroll.ViewChanged += (_, _) => UpdateReadingProgress();
+        scroll.StateChanged += (_, _) => UpdateReadingProgress();
+        void UpdateReadingProgress()
         {
             // The initial zero-size layout and an in-progress scroll are not consent.
             double extent = scroll.ScrollableHeight;
             if (!loaded || _finished || reachedEnd || extent <= 0 || scroll.ViewportHeight <= 0) return;
             progress.Value = Math.Clamp(100 * scroll.VerticalOffset / extent, 0, 100);
-            if (e.IsIntermediate || scroll.VerticalOffset <= 0 || scroll.VerticalOffset + 0.5 < extent) return;
+            if (scroll.State != ScrollingInteractionState.Idle || scroll.VerticalOffset <= 0 ||
+                scroll.VerticalOffset + 0.5 < extent) return;
             reachedEnd = true;
             progress.Value = 100;
             hint.Text = L10n.T("已到声明末尾。保存选择后，下次不再提醒。");
             local.IsEnabled = confirm.IsEnabled = true;
-        };
+        }
 
         cancel.Click += (_, _) => Close();
         confirm.Click += async (_, _) => await ChooseAsync("online");

@@ -266,7 +266,12 @@ function Invoke-RiffdenTestNotice {
         $confirm.Current.IsEnabled -or !$exitButton.Current.IsEnabled) {
         throw 'Both choices must start disabled, with exit available'
     }
-    $pattern = $scroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    # WinUI exposes the live scroll state on the ScrollView's presenter.
+    $canScroll = [System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty
+    $presenter = $scroll.FindFirst([System.Windows.Automation.TreeScope]::Subtree,
+        [System.Windows.Automation.PropertyCondition]::new($canScroll,$true))
+    if (!$presenter -or $presenter.Current.ProcessId -ne $desktop.Id) { throw 'Missing notice scroll presenter' }
+    $pattern = $presenter.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
     if (!$pattern.Current.VerticallyScrollable -or $pattern.Current.VerticalScrollPercent -gt 0.1) {
         throw 'The notice must open at the beginning of the full statement'
     }
@@ -294,10 +299,11 @@ function Invoke-RiffdenTestNotice {
         $pattern.SetScrollPercent(-1,100)
         $timer.Restart()
         do {
-            Start-Sleep -Milliseconds 80
+            Start-Sleep -Milliseconds 25
             if ($confirm.Current.IsEnabled -and $localButton.Current.IsEnabled) { break }
         } while ($timer.ElapsedMilliseconds -lt 6000)
         if ($pattern.Current.VerticalScrollPercent -lt 99.9 -or $last.Current.IsOffscreen -or
+            $last.Current.BoundingRectangle.Bottom -gt $scroll.Current.BoundingRectangle.Bottom + 1 -or
             !$confirm.Current.IsEnabled -or !$localButton.Current.IsEnabled) {
             throw "Both choices should be enabled at the last line, percent=$($pattern.Current.VerticalScrollPercent)"
         }
