@@ -141,7 +141,11 @@ public sealed partial class MainWindow
             SetForegroundWindow(_trayWindow);
             uint selected = TrackPopupMenu(menu, 0x0100 | 0x0002, point.X, point.Y, 0, _trayWindow, 0);
             if (selected == 1) DispatcherQueue.TryEnqueue(RestoreFromTray);
-            else if (selected == 2) DispatcherQueue.TryEnqueue(() => { RestoreFromTray(); Close(); });
+            else if (selected == 2) DispatcherQueue.TryEnqueue(async () =>
+            {
+                RestoreFromTray();
+                await RequestCloseAsync();
+            });
         }
         finally { DestroyMenu(menu); }
     }

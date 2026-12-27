@@ -1221,6 +1221,14 @@ public sealed partial class MainWindow : Window
     {
         if (_closeApproved) return;
         args.Cancel = true;
+        await RequestCloseAsync();
+    }
+
+    // WinUI Window.Close() can bypass AppWindow.Closing. Every exit request,
+    // including the tray command, must finish these checks before calling Close.
+    private async Task RequestCloseAsync()
+    {
+        if (_closeApproved || _trayClosed || _checkingClose) return;
         if (IsAgentActive)
         {
             StopAgentTask();
@@ -1233,7 +1241,6 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (ViewModel.IsBusy) { ViewModel.Error = "任务正在进行，请等待完成后关闭。"; return; }
-        if (_checkingClose) return;
         _checkingClose = true;
         try
         {

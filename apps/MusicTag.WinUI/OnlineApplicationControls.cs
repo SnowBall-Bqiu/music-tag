@@ -38,33 +38,17 @@ public sealed partial class MainWindow
         var overwriteAll = WrappedOptionCheckBox(L10n.T("全部覆盖"));
         overwriteAll.IsThreeState = true;
         overwriteAll.Click += (_, _) => { bool overwrite = !options.Fields.All(f => f.Overwrite); foreach (var field in options.Fields) field.Overwrite = overwrite; };
-        void UpdateAggregateChecks()
+        // A ContentDialog can unload and reparent its body while it is still open.
+        // Keep the headers in sync with the rows for the lifetime of the controls.
+        var rows = new List<(CheckBox Selected, ComboBox Method, CheckBox Overwrite)>();
+        bool? Aggregate(int count) => count == 0 ? false : count == rows.Count ? true : null;
+        void UpdateAggregateChecks(object? sender = null, RoutedEventArgs? args = null)
         {
-            all.IsChecked = options.Fields.All(f => f.Enabled) ? true : options.Fields.Any(f => f.Enabled) ? null : false;
-            overwriteAll.IsChecked = options.Fields.All(f => f.Overwrite) ? true : options.Fields.Any(f => f.Overwrite) ? null : false;
+            all.IsChecked = Aggregate(rows.Count(row => row.Selected.IsChecked == true));
+            overwriteAll.IsChecked = Aggregate(rows.Count(row => row.Overwrite.IsChecked == true));
         }
-        void OnFieldChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
-        {
-            if (args.PropertyName is nameof(OnlineFieldOption.Enabled) or nameof(OnlineFieldOption.Overwrite)) UpdateAggregateChecks();
-        }
-        bool observingFields = false;
-        content.Loaded += (_, _) =>
-        {
-            if (observingFields) return;
-            observingFields = true;
-            foreach (var field in options.Fields) field.PropertyChanged += OnFieldChanged;
-            UpdateAggregateChecks();
-        };
-        content.Unloaded += (_, _) =>
-        {
-            if (!observingFields) return;
-            observingFields = false;
-            foreach (var field in options.Fields) field.PropertyChanged -= OnFieldChanged;
-        };
-        UpdateAggregateChecks();
         var methodLabel = new TextBlock { Text = L10n.T("写入方式"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         table.Children.Add(all); table.Children.Add(methodLabel); table.Children.Add(overwriteAll);
-        var rows = new List<(CheckBox Selected, ComboBox Method, CheckBox Overwrite)>();
         var optionTemplate = WrappedOptionTemplate();
         foreach (var field in options.Fields)
         {
@@ -81,6 +65,14 @@ public sealed partial class MainWindow
             rows.Add((selected, method, overwrite));
             table.Children.Add(selected); table.Children.Add(method); table.Children.Add(overwrite);
         }
+        foreach (var row in rows)
+        {
+            row.Selected.Checked += UpdateAggregateChecks;
+            row.Selected.Unchecked += UpdateAggregateChecks;
+            row.Overwrite.Checked += UpdateAggregateChecks;
+            row.Overwrite.Unchecked += UpdateAggregateChecks;
+        }
+        UpdateAggregateChecks();
         bool? compactTable = null;
         void LayoutTable(double width)
         {

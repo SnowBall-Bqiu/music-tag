@@ -418,6 +418,8 @@ try {
         if ($Platform) { . (Join-Path $PSScriptRoot 'test-desktop-screens.ps1') }
         . (Join-Path $PSScriptRoot 'test-desktop-input.ps1')
         if ($Platform) {
+            . (Join-Path $PSScriptRoot 'test-desktop-tray.ps1')
+            . (Join-Path $PSScriptRoot 'test-desktop-layout.ps1')
             & (Join-Path $PSScriptRoot 'test-desktop-viewer.ps1')
             & (Join-Path $PSScriptRoot 'test-desktop-player.ps1')
         }

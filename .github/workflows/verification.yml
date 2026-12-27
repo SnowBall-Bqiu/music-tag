@@ -51,6 +51,11 @@ jobs:
           ./scripts/build-native.ps1
       - name: Static checks
         run: |
+          foreach ($script in Get-ChildItem -LiteralPath scripts -File -Filter '*.ps1') {
+              $tokens = $parseErrors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$parseErrors)
+              if ($parseErrors.Count) { throw "Cannot parse $($script.Name) $($parseErrors -join [Environment]::NewLine)" }
+          }
           python scripts/check-localization.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet build tests/MusicTag.PlaybackFixtures/MusicTag.PlaybackFixtures.csproj --no-restore -c Release
