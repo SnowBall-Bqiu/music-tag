@@ -1,10 +1,18 @@
 # Optional Windows desktop test. Run after publishing the Windows x64 portable build.
 [CmdletBinding()]
-param([string]$PackageDirectory = (Join-Path $PSScriptRoot '..\dist\MusicTag'), [switch]$Explorer)
+param([string]$PackageDirectory, [switch]$Explorer, [switch]$Extended, [switch]$Recycle, [switch]$Platform)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'This check requires a Windows desktop session.' }
+if (($Recycle -or $Platform) -and !$Extended) { throw '-Recycle and -Platform require -Extended.' }
+if (!$PackageDirectory) {
+    $last = Get-ChildItem -Directory -LiteralPath (Join-Path $PSScriptRoot '..\dist\releases') |
+        Where-Object { (Test-Path -LiteralPath "$($_.FullName).zip.sha256") -and (Test-Path -LiteralPath (Join-Path $_.FullName 'MusicTag.WinUI.exe')) } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if (!$last) { throw 'Build the Windows package first or use -PackageDirectory.' }
+    $PackageDirectory = $last.FullName
+}
 $package = (Resolve-Path -LiteralPath $PackageDirectory).ProviderPath
 $build = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\.build'))
 $null = [IO.Directory]::CreateDirectory($build)
@@ -70,11 +78,72 @@ function New-RiffdenTestWave {
     } finally { $writer.Dispose() }
 }
 
+function Assert-RiffdenReceipt {
+    param($Response)
+    $name = $Response.command
+    $spec = $catalog[$name]
+    if (!$spec) { throw "Unregistered CLI command $name" }
+    $value = $Response.data
+    if ($spec.data_type -eq 'array') {
+        if ($value -isnot [array]) { throw "Expected array from $name" }
+        foreach ($row in $value) {
+            if ($spec.PSObject.Properties['one_of_item_fields']) {
+                Assert-RiffdenVariant $name $row $spec.one_of_item_fields
+            } elseif (!$row.PSObject.Properties['error'] -or !$row.error) {
+                Assert-RiffdenFields $name $row $spec.item_fields
+            }
+        }
+    } else {
+        if ($value -isnot [pscustomobject]) { throw "Expected object from $name" }
+        $alternative = $false
+        if ($spec.PSObject.Properties['alternatives']) {
+            foreach ($form in $spec.alternatives) {
+                $matchesForm = $true
+                foreach ($key in $form.PSObject.Properties.Name) {
+                    if (!$value.PSObject.Properties[$key] -or $value.$key -ne $form.$key) { $matchesForm = $false }
+                }
+                if ($matchesForm) { $alternative = $true }
+            }
+        }
+        if (!$alternative -or $value.PSObject.Properties['summary']) {
+            if ($spec.PSObject.Properties['fields']) { Assert-RiffdenFields $name $value $spec.fields }
+            if ($spec.PSObject.Properties['one_of_fields']) { Assert-RiffdenVariant $name $value $spec.one_of_fields }
+            if ($spec.PSObject.Properties['desktop_fields'] -and $Response.mode -eq 'desktop') {
+                Assert-RiffdenFields $name $value $spec.desktop_fields
+            }
+            if ($spec.PSObject.Properties['summary_fields']) {
+                Assert-RiffdenFields "$name summary" $value.summary $spec.summary_fields
+            }
+        }
+    }
+    $null = $checkedOperations.Add($name)
+}
+
+function Assert-RiffdenFields {
+    param([string]$Name, $Value, $Fields)
+    foreach ($key in $Fields) {
+        if (!$Value.PSObject.Properties[$key]) {
+            throw "$Name did not return $key. Received $($Value.PSObject.Properties.Name -join ', ')"
+        }
+    }
+}
+
+function Assert-RiffdenVariant {
+    param([string]$Name, $Value, $Variants)
+    foreach ($fields in $Variants) {
+        $missing = @($fields | Where-Object { !$Value.PSObject.Properties[$_] })
+        if ($missing.Count -eq 0) { return }
+    }
+    throw "$Name returned an unsupported result with fields $($Value.PSObject.Properties.Name -join ', ')"
+}
+
 function Invoke-RiffdenCheck {
     param(
         [string[]]$Arguments,
         [int]$ExpectedExit = 0,
         [switch]$AllowBusy,
+        [switch]$FullResponse,
+        [int]$TimeoutSeconds = 30,
         [ValidateSet('desktop', 'headless')][string]$ExpectedMode = 'desktop'
     )
     $start = [Diagnostics.ProcessStartInfo]::new($cli)
@@ -89,12 +158,14 @@ function Invoke-RiffdenCheck {
     $client = [Diagnostics.Process]::Start($start)
     try {
         $stdout = $client.StandardOutput.ReadToEndAsync()
-        if (-not $client.WaitForExit(30000)) {
+        if (-not $client.WaitForExit($TimeoutSeconds * 1000)) {
             $client.Kill()
             throw "CLI timeout for $Arguments"
         }
         $body = $stdout.GetAwaiter().GetResult()
         $response = ConvertFrom-Json -InputObject $body
+        if ($response.PSObject.Properties['data'] -and $null -ne $response.data) { Assert-RiffdenReceipt $response }
+        if ($FullResponse) { return $response }
         if ($AllowBusy -and $client.ExitCode -eq 4 -and $response.error.code -eq 'busy') { return $null }
         if ($client.ExitCode -ne $ExpectedExit) { throw "CLI failed for $Arguments ($($client.ExitCode)): $body" }
         if ($Arguments[0] -ne 'desktop' -and $response.mode -ne $ExpectedMode) { throw "Unexpected execution mode for $Arguments" }
@@ -117,8 +188,11 @@ function Test-RiffdenRename {
     if ($list.files.path -notcontains $renamed -or $list.files.path -contains $tak -or
         !(Test-Path -LiteralPath (Join-Path $forwardedDir 'Renamed.lrc'))) { throw 'Desktop rename did not follow the audio and lyrics.' }
     if ($Explorer) {
-        $null = Invoke-RiffdenCheck ($active + @('window', 'locate', $renamed))
         $shell = New-Object -ComObject Shell.Application
+        $existingHandles = @($shell.Windows() | ForEach-Object { try { $_.HWND } catch { } })
+        $opened = Invoke-RiffdenCheck ($active + @('window', 'folder', $renamed))
+        if ($opened.directory -ne $forwardedDir) { throw 'Wrong parent sent to Explorer.' }
+        $null = Invoke-RiffdenCheck ($active + @('window', 'locate', $renamed))
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $located = $false
         do {
@@ -128,7 +202,7 @@ function Test-RiffdenRename {
                     if ($folder.Document.Folder.Self.Path -ne $forwardedDir) { continue }
                     if ($folder.Document.SelectedItems().Item(0).Path -ne $renamed) { continue }
                     $located = $true
-                    $folder.Quit()
+                    if ($existingHandles -notcontains $folder.HWND) { $folder.Quit() }
                     break
                 } catch { continue }
             }
@@ -278,6 +352,11 @@ function Test-RiffdenListAndHistory {
         $previous.tags.TRACKNUMBER[0] -ne '2' -or $previous.tags.DISCNUMBER[0] -ne '1') {
         throw 'The latest desktop history entry did not contain the six prior tag values.'
     }
+    if ($entries.Count -lt 2 -or $previous.tag_changes.TITLE[0] -ne 'Current First' -or
+        $entries[1].tag_changes.TITLE[0] -ne 'Archive First' -or !$previous.can_undo -or
+        (Get-FileHash -LiteralPath $previous.backup).Hash -ne $firstHash) {
+        throw 'Desktop history lost an actual change or referenced the wrong backup.'
+    }
     $currentHash = (Get-FileHash -LiteralPath $first).Hash
     $historyDraft = Invoke-RiffdenCheck ($active + @('editor', 'history', '--index', '0'))
     if (-not $historyDraft.dirty -or $historyDraft.fields.TITLE.value -ne 'Archive First' -or
@@ -305,8 +384,18 @@ function Test-RiffdenListAndHistory {
 }
 
 $null = New-Item -ItemType Directory -Path $run
+$priorTemp = $env:TEMP
+$priorTmp = $env:TMP
+$priorCredentialDir = $env:RIFFDEN_CREDENTIAL_DIR
+$env:RIFFDEN_CREDENTIAL_DIR = Join-Path $run 'credentials'
 try {
+    if ($Platform) { $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path (Join-Path $run 'temp')).FullName }
     Copy-RiffdenRuntime
+    $catalog = @{}
+    $checkedOperations = [Collections.Generic.HashSet[string]]::new()
+    $schema = (& $cli schema) | ConvertFrom-Json
+    if ($LASTEXITCODE -or $schema.commands.Count -lt 106) { throw 'Missing CLI schema.' }
+    foreach ($spec in $schema.commands) { $catalog[$spec.operation] = $spec.result }
     New-RiffdenTestWave
     $null = New-Item -ItemType Directory -Path $forwardedDir
     $fixture = Join-Path $PSScriptRoot '../crates/music-tag-taglib/tests/fixtures/synthetic.tak'
@@ -325,6 +414,16 @@ try {
     } while ($timer.Elapsed.TotalSeconds -lt 30)
     if ($instances.Count -ne 1 -or $instances[0].pid -ne $desktop.Id) { throw 'Isolated desktop was not discovered.' }
     $null = Wait-RiffdenFiles @($track)
+    if ($Extended) { . (Join-Path $PSScriptRoot 'test-desktop-restart.ps1')
+        if ($Platform) { . (Join-Path $PSScriptRoot 'test-desktop-screens.ps1') }
+        . (Join-Path $PSScriptRoot 'test-desktop-input.ps1')
+        if ($Platform) {
+            . (Join-Path $PSScriptRoot 'test-desktop-tray.ps1')
+            . (Join-Path $PSScriptRoot 'test-desktop-layout.ps1')
+            & (Join-Path $PSScriptRoot 'test-desktop-viewer.ps1')
+            & (Join-Path $PSScriptRoot 'test-desktop-player.ps1')
+        }
+    }
     $forwardName = '"' + $forwardedName + '"'
     $forwarder = Start-Process -FilePath $gui -ArgumentList @($forwardName, $forwardName) -WorkingDirectory $forwardedDir -WindowStyle Hidden -PassThru
     if (-not $forwarder.WaitForExit(12000) -or $forwarder.ExitCode -ne 0) {
@@ -415,7 +514,12 @@ try {
     Write-Host 'PASS desktop discovery, file launch and forwarding, TAK, draft isolation, readback, undo, task stop, control recovery and lyric review'
     Test-RiffdenListAndHistory
     Test-RiffdenRename
+    if ($Extended) { & (Join-Path $PSScriptRoot 'test-desktop-extended.ps1') }
+    Write-Host "PASS verified $($checkedOperations.Count) command result contracts. $(($checkedOperations | Sort-Object) -join ' ')"
 } finally {
+    $env:TEMP = $priorTemp
+    $env:TMP = $priorTmp
+    $env:RIFFDEN_CREDENTIAL_DIR = $priorCredentialDir
     if ($null -ne $forwarder) {
         if (-not $forwarder.HasExited) {
             $forwarder.Kill()
