@@ -32,13 +32,13 @@ internal static class NativePickers
         int result;
         try { result = SHOpenFolderAndSelectItems(item, 0, 0, 0); }
         finally { Marshal.FreeCoTaskMem(item); }
-        if (result < 0) SelectInExplorerView(path);
+        SelectInExplorerView(path, openIfMissing: result < 0);
         return true;
     });
 
-    // Some Windows shell hosts open the folder but reject PIDL selection.
-    // Restrict the fallback to a view of the exact parent, including on tabbed Explorer.
-    private static void SelectInExplorerView(string path)
+    // The shell can acknowledge the PIDL while a preceding folder navigation
+    // is still loading. Confirm selection in the exact view after it settles.
+    private static void SelectInExplorerView(string path, bool openIfMissing)
     {
         string folder = Path.GetDirectoryName(path)!;
         string name = Path.GetFileName(path);
@@ -46,8 +46,10 @@ internal static class NativePickers
         dynamic shell = Activator.CreateInstance(type)!;
         try
         {
+            bool previouslySelected = false;
             for (int attempt = 0; attempt < 40; attempt++)
             {
+                bool selected = false;
                 dynamic windows = shell.Windows();
                 try
                 {
@@ -57,17 +59,27 @@ internal static class NativePickers
                         {
                             if (!Uri.TryCreate((string)window.LocationURL, UriKind.Absolute, out Uri? uri) ||
                                 !uri.IsFile || !Path.TrimEndingDirectorySeparator(uri.LocalPath).Equals(folder, StringComparison.OrdinalIgnoreCase)) continue;
+                            openIfMissing = false;
+                            if (window.Busy) continue;
                             dynamic view = window.Document;
+                            dynamic current = view.SelectedItems();
+                            if (current.Count == 1 && string.Equals((string)current.Item(0).Path, path, StringComparison.OrdinalIgnoreCase))
+                            {
+                                selected = true;
+                                break;
+                            }
                             dynamic entry = view.Folder.ParseName(name);
-                            if (entry is null) continue;
+                            if (entry is null || !string.Equals((string)entry.Path, path, StringComparison.OrdinalIgnoreCase)) continue;
                             view.SelectItem(entry, 1 | 4 | 8 | 16); // select, deselect others, ensure visible, focus
-                            return;
+                            break;
                         }
                         catch (COMException) { /* The view may still be loading or have closed. */ }
                     }
                 }
                 finally { Release(windows); }
-                if (attempt == 0) shell.Open(folder);
+                if (selected && previouslySelected) return;
+                previouslySelected = selected;
+                if (openIfMissing) { shell.Open(folder); openIfMissing = false; }
                 Thread.Sleep(125);
             }
             throw new IOException(L10n.F("无法在资源管理器中定位文件：{0}", path));

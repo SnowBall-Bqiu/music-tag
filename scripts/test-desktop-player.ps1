@@ -7,7 +7,9 @@ if (!$desktop -or $desktop.HasExited -or $desktop.MainModule.FileName -ne $gui -
 function Test-RiffdenPlayback {
     $fixtures = Join-Path $run 'playback'
     $project = Join-Path $PSScriptRoot '../tests/MusicTag.PlaybackFixtures/MusicTag.PlaybackFixtures.csproj'
-    dotnet run --project $project -c Release --no-restore -- $fixtures
+    # A shared Roslyn server can keep WinRT analyzers mapped inside this run's
+    # private TEMP after playback finishes, preventing teardown.
+    dotnet run --project $project -c Release --no-restore --disable-build-servers -p:UseSharedCompilation=false -- $fixtures
     if ($LASTEXITCODE) { throw 'Windows codec round trip failed.' }
     $markers = @(500,1600,3050,5200,6710)
     $lines = "[00:00.50]one`n[00:01.60]two`n[00:03.05]three`n[00:05.20]four`n[00:06.71]five"
