@@ -457,5 +457,19 @@
   "有无封面": "Artwork",
   "位深": "Bit depth",
   "声道": "Channels",
-  "修改时间": "Modified"
+  "修改时间": "Modified",
+  "无法连接 GitHub 更新服务。api.github.com 仅解析到本机回环地址，请检查 hosts、容器 DNS 和本地代理是否可用": "Cannot connect to GitHub. api.github.com resolves only to loopback. Check the hosts file, container DNS and local proxy.",
+  "网易云在当前网络未返回可读列表，可能有地区限制，请尝试其他来源": "NetEase returned no readable list on this network. Availability may vary by region. Try another provider.",
+  "网易云未返回预期列表，请稍后再试或更换来源": "NetEase did not return the expected list. Try again later or use another provider.",
+  "所选发行版本没有可下载的封面（HTTP 404）": "No artwork is available for the selected release (HTTP 404).",
+  "封面服务暂时繁忙（HTTP 503），歌曲标签资料仍可使用": "The artwork service is busy (HTTP 503). Track metadata is still available.",
+  "连接在响应完成前中断，请稍后重试": "The connection closed before the response completed. Try again later.",
+  "连接被拒绝，请检查网络或代理设置": "Connection refused. Check the network or proxy settings.",
+  "封面服务：连接在响应完成前中断，请稍后重试": "The artwork connection closed before the transfer completed. Try again later.",
+  "封面服务：连接被拒绝，请检查网络或代理设置": "The artwork service refused the connection. Check the network or proxy settings.",
+  "GitHub 更新服务：连接在响应完成前中断，请稍后重试": "The GitHub connection closed before the response completed. Try again later.",
+  "GitHub 更新服务：连接被拒绝，请检查网络或代理设置": "GitHub refused the connection. Check the network or proxy settings.",
+  "GitHub 更新服务：请求超时，请稍后重试": "The GitHub update check timed out. Try again later.",
+  "封面服务：请求超时，请稍后重试": "Artwork download timed out. Try again later.",
+  "封面服务：重定向次数过多或目标不符合访问规则": "The artwork service redirected too many times or used a disallowed destination."
 }

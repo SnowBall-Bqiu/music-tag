@@ -147,10 +147,13 @@ async fn direct(
             }
             let (body, path) =
                 request_artwork(client, provider, kind, query, api_key, region, limit).await?;
-            let list = body
-                .pointer(path)
-                .and_then(Value::as_array)
-                .ok_or("封面检索未返回预期的专辑或艺术家列表")?;
+            let list = if provider == "netease" {
+                netease_list(&body, kind)?
+            } else {
+                body.pointer(path)
+                    .and_then(Value::as_array)
+                    .ok_or("封面检索未返回预期的专辑或艺术家列表")?
+            };
             let hits = list
                 .iter()
                 .filter_map(|item| parse_item(provider, kind, item))
@@ -217,15 +220,7 @@ async fn request_artwork(
                 ],
             )
             .await?;
-            require_code(&body, "/code", 200)?;
-            (
-                body,
-                if artist {
-                    "/result/artists"
-                } else {
-                    "/result/albums"
-                },
-            )
+            (body, "/result")
         }
         "qq" => {
             let body=qq_request(client,json!({"req_0":{"method":"DoSearchForQQMusicDesktop","module":"music.search.SearchCgiService",

@@ -1,10 +1,11 @@
 # Optional Windows desktop test. Run after publishing the Windows x64 portable build.
 [CmdletBinding()]
-param([string]$PackageDirectory, [switch]$Explorer, [switch]$Extended, [switch]$Recycle)
+param([string]$PackageDirectory, [switch]$Explorer, [switch]$Extended, [switch]$Recycle, [switch]$Platform)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'This check requires a Windows desktop session.' }
+if (($Recycle -or $Platform) -and !$Extended) { throw '-Recycle and -Platform require -Extended.' }
 if (!$PackageDirectory) {
     $last = Get-ChildItem -Directory -LiteralPath (Join-Path $PSScriptRoot '..\dist\releases') |
         Where-Object { (Test-Path -LiteralPath "$($_.FullName).zip.sha256") -and (Test-Path -LiteralPath (Join-Path $_.FullName 'MusicTag.WinUI.exe')) } |
@@ -383,9 +384,12 @@ function Test-RiffdenListAndHistory {
 }
 
 $null = New-Item -ItemType Directory -Path $run
+$priorTemp = $env:TEMP
+$priorTmp = $env:TMP
 $priorCredentialDir = $env:RIFFDEN_CREDENTIAL_DIR
 $env:RIFFDEN_CREDENTIAL_DIR = Join-Path $run 'credentials'
 try {
+    if ($Platform) { $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path (Join-Path $run 'temp')).FullName }
     Copy-RiffdenRuntime
     $catalog = @{}
     $checkedOperations = [Collections.Generic.HashSet[string]]::new()
@@ -411,8 +415,13 @@ try {
     if ($instances.Count -ne 1 -or $instances[0].pid -ne $desktop.Id) { throw 'Isolated desktop was not discovered.' }
     $null = Wait-RiffdenFiles @($track)
     if ($Extended) { . (Join-Path $PSScriptRoot 'test-desktop-restart.ps1')
+        if ($Platform) { . (Join-Path $PSScriptRoot 'test-desktop-screens.ps1') }
         . (Join-Path $PSScriptRoot 'test-desktop-input.ps1')
-    } elseif ($Recycle) { throw '-Recycle requires -Extended.' }
+        if ($Platform) {
+            & (Join-Path $PSScriptRoot 'test-desktop-viewer.ps1')
+            & (Join-Path $PSScriptRoot 'test-desktop-player.ps1')
+        }
+    }
     $forwardName = '"' + $forwardedName + '"'
     $forwarder = Start-Process -FilePath $gui -ArgumentList @($forwardName, $forwardName) -WorkingDirectory $forwardedDir -WindowStyle Hidden -PassThru
     if (-not $forwarder.WaitForExit(12000) -or $forwarder.ExitCode -ne 0) {
@@ -506,6 +515,8 @@ try {
     if ($Extended) { & (Join-Path $PSScriptRoot 'test-desktop-extended.ps1') }
     Write-Host "PASS verified $($checkedOperations.Count) command result contracts. $(($checkedOperations | Sort-Object) -join ' ')"
 } finally {
+    $env:TEMP = $priorTemp
+    $env:TMP = $priorTmp
     $env:RIFFDEN_CREDENTIAL_DIR = $priorCredentialDir
     if ($null -ne $forwarder) {
         if (-not $forwarder.HasExited) {

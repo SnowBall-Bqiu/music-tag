@@ -46,10 +46,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet restore tests/MusicTag.InteropRegression/MusicTag.InteropRegression.csproj --locked-mode
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet restore tests/MusicTag.PlaybackFixtures/MusicTag.PlaybackFixtures.csproj --locked-mode
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/build-native.ps1
       - name: Static checks
         run: |
           python scripts/check-localization.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/MusicTag.PlaybackFixtures/MusicTag.PlaybackFixtures.csproj --no-restore -c Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
       - name: Rust, native and .NET offline regression

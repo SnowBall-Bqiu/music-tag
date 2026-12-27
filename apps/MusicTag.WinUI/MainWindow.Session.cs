@@ -45,13 +45,38 @@ public sealed partial class MainWindow
             var area = DisplayArea.GetFromRect(rect, DisplayAreaFallback.Primary).WorkArea;
             if (saved.FitToWorkArea(area.X, area.Y, area.Width, area.Height) is { } placement)
             {
-                _appWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
+                ApplyWindowPlacement(placement);
                 ViewModel.WindowPlacement = placement;
                 if (placement.Maximized && _appWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
             }
         }
         CaptureWindowPlacement();
         _appWindow.Changed += (_, _) => CaptureWindowPlacement();
+    }
+
+    private void ApplyWindowPlacement(DesktopWindowPlacement placement)
+    {
+        var target = new RectInt32(placement.X, placement.Y, placement.Width, placement.Height);
+        _appWindow.MoveAndResize(target);
+        // Moving to another monitor can synchronously deliver WM_DPICHANGED.
+        // WinUI scales the requested size on that first move, but the saved
+        // bounds are already in device pixels on the destination display.
+        if (_appWindow.Position.X != target.X || _appWindow.Position.Y != target.Y ||
+            _appWindow.Size.Width != target.Width || _appWindow.Size.Height != target.Height)
+            _appWindow.MoveAndResize(target);
+    }
+
+    private void RecheckWindowArea(bool scaleOnly)
+    {
+        if (_trayClosed || !_sessionReady ||
+            _appWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored }) return;
+        var area = DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var current = new DesktopWindowPlacement(_appWindow.Position.X, _appWindow.Position.Y,
+            _appWindow.Size.Width, _appWindow.Size.Height, false);
+        // Don't snap a normal-sized window back while the user drags it between screens.
+        if (scaleOnly && current.Width <= area.Width && current.Height <= area.Height) return;
+        if (current.FitToWorkArea(area.X, area.Y, area.Width, area.Height) is { } fitted && current != fitted)
+            ApplyWindowPlacement(fitted);
     }
 
     private void CaptureWindowPlacement()

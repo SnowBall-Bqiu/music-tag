@@ -109,6 +109,9 @@ public sealed partial class MainWindow
     private nint TrayWindowCallback(nint window, uint message, nuint wParam, nint lParam, nuint subclass, nuint reference)
     {
         if (message == 0x0005) DispatcherQueue.TryEnqueue(HandleWindowState); // WM_SIZE includes minimize/restore.
+        // Let WinUI handle WM_DPICHANGED, WM_DISPLAYCHANGE and work-area changes first.
+        if (message is 0x02E0 or 0x007E || (message == 0x001A && wParam == 0x002F))
+            DispatcherQueue.TryEnqueue(() => RecheckWindowArea(scaleOnly: message == 0x02E0));
         if (_taskbarCreated != 0 && message == _taskbarCreated)
         {
             _trayVisible = false;

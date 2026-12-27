@@ -67,7 +67,9 @@ function Start-RiffdenTestWindow {
     if (!$desktop.HasExited) { throw 'Previous test window still active.' }
     $desktop.Dispose()
     $argsList = @($Names | ForEach-Object { '"' + $_ + '"' })
-    $script:desktop = Start-Process -FilePath $gui -ArgumentList $argsList -WorkingDirectory $run -WindowStyle Hidden -PassThru
+    # A pre-warmed photo viewer can retain the launching process's working directory.
+    $working = if ($Platform) { $build } else { $run }
+    $script:desktop = Start-Process -FilePath $gui -ArgumentList $argsList -WorkingDirectory $working -WindowStyle Hidden -PassThru
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($desktop.HasExited) { throw 'Test application exited during relaunch.' }
